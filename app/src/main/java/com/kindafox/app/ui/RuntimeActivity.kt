@@ -131,6 +131,10 @@ class RuntimeActivity : ComponentActivity() {
     // modules, fetch()/XHR data loading and per-app storage for many games.
     private var appHost: String = ""
     private var appRootDir: File? = null
+    /** Directory of the entry file inside the extracted zip ("" for root packages).
+     *  FxOS internal paths are absolute from the app origin (= manifest dir), so
+     *  absolute requests are also retried under this prefix for nested zips. */
+    private var servePrefix: String = ""
 
     private var fullscreenContainer: FrameLayout? = null
 
@@ -278,6 +282,7 @@ class RuntimeActivity : ComponentActivity() {
             return
         }
         appRootDir = manager.appDir(currentApp.id)
+        servePrefix = currentApp.entryRelative.substringBeforeLast('/', "")
         appHost = currentApp.id.lowercase() + ".kindafox"
         entryUrl = Uri.Builder()
             .scheme("https")
@@ -542,23 +547,9 @@ class RuntimeActivity : ComponentActivity() {
 
         // Document-start shims (AndroidX WebKit) with the onPageStarted injection as fallback.
         if (currentApp != null) {
-            val script = CompatShims.buildScript(
-                settings = settings.copy(
-                    compatibilityMaster = settings.compatibilityMaster
-                ),
-                appName = currentApp.name,
-                entryPoint = currentApp.entryRelative
-            )
+            val script = buildCompatScript(currentApp)
             runCatching {
                 WebViewCompat.addDocumentStartJavaScript(view, script, setOf("*"))
-            }
-            runCatching {
-                if (!settings.tapHighlight) {
-                    view.evaluateJavascript(
-                        "document.addEventListener('DOMContentLoaded',function(){var s=document.createElement('style');s.textContent_list=1;});",
-                        null
-                    )
-                }
             }
         }
         return view
@@ -570,10 +561,25 @@ class RuntimeActivity : ComponentActivity() {
         val root = appRootDir ?: return null
         return runCatching {
             val relPath = uri.pathSegments.filter { it.isNotBlank() }.joinToString("/")
-            var target = File(root, relPath.ifBlank { "index.html" })
-            if (target.isDirectory) target = File(target, "index.html")
             val rootCanonical = root.canonicalFile
-            val targetCanonical = target.canonicalFile
+            // Try the path as-is, then under the entry/manifest directory. The
+            // fallback covers FxOS absolute-from-origin paths ("/js/game.js")
+            // inside nested packages (e.g. GitHub zipballs with a top folder).
+            val wanted = relPath.ifBlank { "index.html" }
+            val candidates = listOfNotNull(
+                wanted.takeIf { it.isNotBlank() },
+                if (servePrefix.isBlank()) null else "$servePrefix/$wanted"
+            ).distinct()
+            var resolvedTarget: File? = null
+            for (candidate in candidates) {
+                val f = File(root, candidate).canonicalFile
+                if (f.isFile) { resolvedTarget = f; break }
+                if (f.isDirectory) {
+                    val idx = File(f, "index.html").canonicalFile
+                    if (idx.isFile) { resolvedTarget = idx; break }
+                }
+            }
+            val targetCanonical = resolvedTarget ?: File(root, wanted).canonicalFile
             if (!targetCanonical.path.startsWith(rootCanonical.path + File.separator) &&
                 targetCanonical.path != rootCanonical.path
             ) {
@@ -651,10 +657,33 @@ class RuntimeActivity : ComponentActivity() {
         }
     }
 
+    private fun buildCompatScript(currentApp: InstalledApp): String {
+        fun originPath(rel: String?): String? {
+            if (rel.isNullOrBlank()) return null
+            val prefix = servePrefix
+            val stripped = if (prefix.isNotBlank() && rel.startsWith("$prefix/")) {
+                rel.removePrefix("$prefix/")
+            } else {
+                rel
+            }
+            return "/" + stripped
+        }
+        return CompatShims.buildScript(
+            settings = settings,
+            appName = currentApp.name,
+            entryPoint = currentApp.entryRelative,
+            orientation = currentApp.manifestOrientation,
+            fullscreen = currentApp.manifestFullscreen,
+            iconPath = originPath(currentApp.iconRelative),
+            installedAt = currentApp.installedAt,
+            launchPath = originPath(currentApp.entryRelative)
+        )
+    }
+
     private fun injectCompatibility(view: WebView?) {
         val target = view ?: return
         val currentApp = app ?: return
-        val script = CompatShims.buildScript(settings, currentApp.name, currentApp.entryRelative)
+        val script = buildCompatScript(currentApp)
         target.evaluateJavascript(script, null)
         if (!settings.tapHighlight) {
             val css = CompatShims.tapHighlightCss().replace("'", "\\'")
