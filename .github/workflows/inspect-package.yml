@@ -1,0 +1,98 @@
+name: Inspect real ffapps package (temporary)
+
+on:
+  push:
+    branches:
+      - "arena/**"
+    paths:
+      - ".github/workflows/inspect-package.yml"
+
+jobs:
+  inspect:
+    name: Inspect package structure
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Fetch app page and package zip
+        shell: bash
+        run: |
+          set -uo pipefail
+          UA="Mozilla/5.0 (X11; Linux x86_64) KindaFoxPackageInspector/1.0"
+          for SLUG in "cut-the-rope" "2048~"; do
+            echo "===== SLUG: $SLUG ====="
+            curl -sL -A "$UA" "https://ffapps.danielherr.software/app/$SLUG/" -o "/tmp/page-$SLUG.html" || echo "PAGE FETCH FAILED slug=$SLUG"
+            echo "--- zip references on page:"
+            grep -oiE '[^"'"'"'()[:space:]<>]+\.zip' "/tmp/page-$SLUG.html" 2>/dev/null | sort -u | head -10 || true
+            ZIPREF=$(grep -oiE '[^"'"'"'()[:space:]<>]+\.zip' "/tmp/page-$SLUG.html" 2>/dev/null | head -1 || true)
+            if [[ -n "${ZIPREF:-}" ]]; then
+              case "$ZIPREF" in
+                http*) ZIPURL="$ZIPREF" ;;
+                /*) ZIPURL="https://ffapps.danielherr.software$ZIPREF" ;;
+                *) ZIPURL="https://ffapps.danielherr.software/app/$SLUG/$ZIPREF" ;;
+              esac
+              echo "ZIPURL=$ZIPURL"
+              curl -sL -A "$UA" "$ZIPURL" -o "/tmp/pkg-$SLUG.zip" && ls -l "/tmp/pkg-$SLUG.zip" && file "/tmp/pkg-$SLUG.zip"
+            fi
+          done
+
+      - name: Zip structure and manifest
+        shell: bash
+        run: |
+          set -uo pipefail
+          for Z in /tmp/pkg-*.zip; do
+            [[ -f "$Z" ]] || continue
+            echo "===== $Z ====="
+            unzip -l "$Z" 2>&1 | head -50
+            echo "--- entry methods (python central directory):"
+            python3 - "$Z" <<'PY'
+          import sys, zipfile
+          z = zipfile.ZipFile(sys.argv[1])
+          infos = z.infolist()
+          print(f"total entries: {len(infos)}")
+          seen = {}
+          for i in infos:
+              seen[i.compress_type] = seen.get(i.compress_type, 0) + 1
+          print("compress_type counts (0=stored,8=deflate,9=deflate64,12=bzip2,14=lzma):", seen)
+          flags = set(i.flag_bits for i in infos)
+          print("flag_bits values:", flags)
+          for i in infos[:20]:
+              print(f"  {i.compress_type} flags={i.flag_bits:#x} csize={i.compress_size} size={i.file_size} name={i.filename!r}")
+          PY
+            echo "--- manifest.webapp (first 2500 chars):"
+            unzip -p "$Z" manifest.webapp 2>&1 | head -c 2500; echo
+            echo "--- end manifest"
+          done
+
+      - name: Java ZipInputStream extraction test (Android-like)
+        shell: bash
+        run: |
+          set -uo pipefail
+          cat > /tmp/TestZip.java <<'JAVA'
+          import java.io.*;
+          import java.util.zip.*;
+          public class TestZip {
+            public static void main(String[] a) throws Exception {
+              long total = 0; int n = 0;
+              try (ZipInputStream z = new ZipInputStream(new FileInputStream(a[0]))) {
+                ZipEntry e; byte[] buf = new byte[65536];
+                while ((e = z.getNextEntry()) != null) {
+                  long c = 0; int r;
+                  while ((r = z.read(buf)) != -1) c += r;
+                  if (n < 20) System.out.println("ZIS: name=" + e.getName() + " method=" + e.getMethod() + " declaredSize=" + e.getSize() + " read=" + c);
+                  n++; total += c;
+                  z.closeEntry();
+                }
+                System.out.println("ZIS OK entries=" + n + " bytes=" + total);
+              } catch (Throwable t) {
+                System.out.println("ZIS FAILED after " + n + " entries: " + t);
+              }
+              try (ZipFile zf = new ZipFile(a[0])) {
+                java.util.Enumeration<? extends ZipEntry> en = zf.entries(); int c = 0;
+                while (en.hasMoreElements()) { ZipEntry e = en.nextElement(); if (c < 5) System.out.println("ZF: " + e.getName() + " method=" + e.getMethod()); c++; }
+                System.out.println("ZF total=" + c);
+              } catch (Throwable t) { System.out.println("ZF FAILED: " + t); }
+            }
+          }
+          JAVA
+          javac -d /tmp /tmp/TestZip.java
+          for Z in /tmp/pkg-*.zip; do [[ -f "$Z" ]] || continue; echo "===== $Z ====="; java -cp /tmp TestZip "$Z"; done
