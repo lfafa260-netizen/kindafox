@@ -5,6 +5,10 @@ import android.content.Context
 import android.content.Intent
 import android.content.pm.ActivityInfo
 import android.net.Uri
+import android.graphics.Bitmap
+import android.graphics.Canvas
+import android.media.MediaScannerConnection
+import android.os.Environment
 import android.os.Bundle
 import android.os.SystemClock
 import android.view.KeyEvent
@@ -21,6 +25,10 @@ import android.webkit.WebSettings
 import android.webkit.WebView
 import android.webkit.WebViewClient
 import android.widget.FrameLayout
+import android.widget.Toast
+import android.webkit.JavascriptInterface
+import java.io.FileOutputStream
+import org.json.JSONObject
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.setContent
@@ -60,6 +68,7 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
+import androidx.compose.ui.res.painterResource
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -545,6 +554,9 @@ class RuntimeActivity : ComponentActivity() {
             }
         }
 
+        // Native bridge used only by KindaFox quick-save (localStorage snapshot export).
+        view.addJavascriptInterface(SaveStateBridge { json -> handleSaveDataExport(json) }, "KindaFoxNative")
+
         // Document-start shims (AndroidX WebKit) with the onPageStarted injection as fallback.
         if (currentApp != null) {
             val script = buildCompatScript(currentApp)
@@ -668,7 +680,7 @@ class RuntimeActivity : ComponentActivity() {
             }
             return "/" + stripped
         }
-        return CompatShims.buildScript(
+        val compat = CompatShims.buildScript(
             settings = settings,
             appName = currentApp.name,
             entryPoint = currentApp.entryRelative,
@@ -678,6 +690,8 @@ class RuntimeActivity : ComponentActivity() {
             installedAt = currentApp.installedAt,
             launchPath = originPath(currentApp.entryRelative)
         )
+        val fx = CompatShims.buildFxScript(settings)
+        return if (fx.isBlank()) compat else compat + "\n" + fx
     }
 
     private fun injectCompatibility(view: WebView?) {
@@ -703,6 +717,107 @@ class RuntimeActivity : ComponentActivity() {
         } else if (entryUrl.isNotBlank()) {
             recreate()
         }
+    }
+
+    /** Bridge receiving the localStorage snapshot JSON from quick-save. */
+    private class SaveStateBridge(private val callback: (String) -> Unit) {
+        @JavascriptInterface
+        fun onSaveData(json: String) {
+            runCatching { callback(json) }
+        }
+    }
+
+    private fun saveStateFile(): File =
+        File(File(filesDir, "savestates"), (app?.id ?: "unknown") + ".json")
+
+    private fun toast(resId: Int) {
+        Toast.makeText(this, resId, Toast.LENGTH_SHORT).show()
+    }
+
+    private fun handleSaveDataExport(json: String) {
+        Thread {
+            val result = runCatching {
+                check(json.isNotBlank() && json != "{}")
+                val file = saveStateFile().apply { parentFile?.mkdirs() }
+                file.writeText(json)
+            }
+            runOnUiThread {
+                toast(if (result.isSuccess) R.string.save_state_saved else R.string.save_state_failed)
+            }
+        }.start()
+    }
+
+    /** Emulator-style quick save: snapshots the game's localStorage. */
+    private fun quickSaveState() {
+        val view = webView ?: return
+        view.evaluateJavascript(
+            "(function(){try{var o={};for(var i=0;i<localStorage.length;i++){var k=localStorage.key(i);if(k!==null)o[k]=localStorage.getItem(k);}window.KindaFoxNative.onSaveData(JSON.stringify(o));}catch(e){try{window.KindaFoxNative.onSaveData('');}catch(_){}}})();",
+            null
+        )
+    }
+
+    /** Restores the quick-save snapshot and reloads the game into that state. */
+    private fun quickLoadState() {
+        val view = webView ?: return
+        val file = saveStateFile()
+        if (!file.isFile) {
+            toast(R.string.save_state_none)
+            return
+        }
+        Thread {
+            val content = runCatching { if (file.length() <= 5L * 1024 * 1024) file.readText() else null }.getOrNull()
+            runOnUiThread {
+                if (content.isNullOrBlank()) {
+                    toast(R.string.save_state_failed)
+                    return@runOnUiThread
+                }
+                val quoted = JSONObject.quote(content)
+                view.evaluateJavascript(
+                    "(function(){try{var d=JSON.parse($quoted);Object.keys(d).forEach(function(k){try{localStorage.setItem(k,String(d[k]));}catch(e){}});}catch(e){}})();"
+                ) { view.reload() }
+                toast(R.string.save_state_loaded)
+            }
+        }.start()
+    }
+
+    /** Captures the current game frame to Pictures/KindaFox. */
+    private fun captureScreenshot() {
+        val view = webView ?: return
+        val width = view.width
+        val height = view.height
+        if (width <= 0 || height <= 0) return
+        val bitmap = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888)
+        view.draw(Canvas(bitmap))
+        Thread {
+            val ok = runCatching {
+                val root = getExternalFilesDir(Environment.DIRECTORY_PICTURES) ?: filesDir
+                val dir = File(root, "KindaFox").apply { mkdirs() }
+                val file = File(dir, "screenshot-" + System.currentTimeMillis() + ".png")
+                FileOutputStream(file).use { out -> bitmap.compress(Bitmap.CompressFormat.PNG, 100, out) }
+                MediaScannerConnection.scanFile(this, arrayOf(file.absolutePath), arrayOf("image/png"), null)
+                true
+            }.getOrDefault(false)
+            bitmap.recycle()
+            runOnUiThread { toast(if (ok) R.string.screenshot_saved else R.string.screenshot_failed) }
+        }.start()
+    }
+
+    /** Quick force-fullscreen toggle; persists as the per-app fullscreen override. */
+    private fun toggleFullscreen() {
+        val currentApp = appState ?: app ?: return
+        val target = !effectiveFullscreen
+        val updated = currentApp.copy(overrideFullscreen = if (target) "on" else "off")
+        runCatching {
+            LibraryManager(this).setOverrides(
+                updated.id,
+                updated.overrideOrientation,
+                updated.overrideFullscreen
+            )
+        }
+        app = updated
+        appState = updated
+        effectiveFullscreen = resolveFullscreen(updated)
+        RuntimeLog.log("runtime", "Fullscreen override for " + updated.id + ": " + updated.overrideFullscreen)
     }
 
     private fun sendVirtualKey(keyCode: Int) {
@@ -875,8 +990,13 @@ class RuntimeActivity : ComponentActivity() {
             ModalBottomSheet(onDismissRequest = { menuOpen = false }, sheetState = sheetState) {
                 RuntimeMenuSheet(
                     app = currentApp,
+                    fullscreenOn = effectiveFullscreen,
                     onResume = { menuOpen = false },
                     onRestart = { menuOpen = false; restartApp() },
+                    onToggleFullscreen = { menuOpen = false; toggleFullscreen() },
+                    onQuickSave = { menuOpen = false; quickSaveState() },
+                    onQuickLoad = { menuOpen = false; quickLoadState() },
+                    onScreenshot = { menuOpen = false; captureScreenshot() },
                     onExit = { menuOpen = false; finish() }
                 )
             }
@@ -914,8 +1034,13 @@ class RuntimeActivity : ComponentActivity() {
     @Composable
     private fun RuntimeMenuSheet(
         app: InstalledApp,
+        fullscreenOn: Boolean,
         onResume: () -> Unit,
         onRestart: () -> Unit,
+        onToggleFullscreen: () -> Unit,
+        onQuickSave: () -> Unit,
+        onQuickLoad: () -> Unit,
+        onScreenshot: () -> Unit,
         onExit: () -> Unit
     ) {
         var showInfo by remember { mutableStateOf(false) }
@@ -934,6 +1059,31 @@ class RuntimeActivity : ComponentActivity() {
             Spacer(Modifier.height(12.dp))
             SheetAction(icon = { Icon(Icons.Filled.PlayArrow, null) }, label = stringResource(R.string.resume), onClick = onResume)
             SheetAction(icon = { Icon(Icons.Filled.Refresh, null) }, label = stringResource(R.string.restart_app), onClick = onRestart)
+            SheetAction(
+                icon = {
+                    Icon(
+                        painterResource(if (fullscreenOn) R.drawable.ic_fullscreen_exit else R.drawable.ic_fullscreen),
+                        null
+                    )
+                },
+                label = stringResource(if (fullscreenOn) R.string.exit_fullscreen else R.string.force_fullscreen),
+                onClick = onToggleFullscreen
+            )
+            SheetAction(
+                icon = { Icon(painterResource(R.drawable.ic_save), null) },
+                label = stringResource(R.string.quick_save_state),
+                onClick = onQuickSave
+            )
+            SheetAction(
+                icon = { Icon(painterResource(R.drawable.ic_folder_open), null) },
+                label = stringResource(R.string.quick_load_state),
+                onClick = onQuickLoad
+            )
+            SheetAction(
+                icon = { Icon(painterResource(R.drawable.ic_camera_alt), null) },
+                label = stringResource(R.string.screenshot),
+                onClick = onScreenshot
+            )
             SheetAction(
                 icon = { Icon(Icons.Filled.Info, null) },
                 label = stringResource(R.string.runtime_info),

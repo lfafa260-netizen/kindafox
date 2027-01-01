@@ -296,4 +296,25 @@
     <string name="file_size_format">%1$s</string>
     <string name="section_appearance">Appearance</string>
     <string name="section_behavior">Behavior</string>
+    <string name="display_fx">Display effect (shader)</string>
+    <string name="fx_off">Off</string>
+    <string name="fx_crt">CRT scanlines</string>
+    <string name="fx_pixel_sharp">Pixel sharp (upscale)</string>
+    <string name="fx_vivid">Vivid</string>
+    <string name="fx_gameboy">Game Boy mono</string>
+    <string name="stretch_canvas">Stretch canvas to fill screen</string>
+    <string name="stretch_canvas_desc">Scales the game canvas to fill the whole screen. May distort the aspect ratio.</string>
+    <string name="show_fps">Show FPS counter</string>
+    <string name="show_fps_desc">Small frame-rate overlay in the corner of the game.</string>
+    <string name="force_fullscreen">Force fullscreen</string>
+    <string name="exit_fullscreen">Exit fullscreen</string>
+    <string name="quick_save_state">Quick save state</string>
+    <string name="quick_load_state">Quick load state</string>
+    <string name="screenshot">Screenshot</string>
+    <string name="save_state_saved">Save state saved</string>
+    <string name="save_state_loaded">Save state loaded</string>
+    <string name="save_state_none">No save state yet — use Quick save first</string>
+    <string name="save_state_failed">Could not save state (game may not use browser storage)</string>
+    <string name="screenshot_saved">Screenshot saved to Pictures/KindaFox</string>
+    <string name="screenshot_failed">Screenshot failed</string>
 </resources>

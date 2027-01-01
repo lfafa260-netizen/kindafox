@@ -257,6 +257,64 @@ object CompatShims {
         return sb.toString()
     }
 
+    /**
+     * Emulator-style display effects ("shaders") implemented as CSS filters
+     * plus, for CRT, a scanline/aperture-grille/vignette overlay — the honest
+     * equivalent inside a WebView, where true internal-resolution upscaling is
+     * not exposed. PIXEL_SHARP gives nearest-neighbour (crisp) upscaling of
+     * canvas/image content; stretchCanvas scales canvases to fill the screen.
+     * Idempotent: previous injected nodes are removed first, so it can run at
+     * document-start and again on page load.
+     */
+    fun buildFxScript(settings: KindaSettings): String {
+        val fx = settings.displayFx
+        if (fx == DisplayFx.OFF && !settings.stretchCanvas && !settings.showFps) return ""
+        val css = StringBuilder()
+        when (fx) {
+            DisplayFx.OFF -> Unit
+            DisplayFx.CRT -> css.append("html{filter:saturate(1.12) contrast(1.06) brightness(1.03) !important;}")
+            DisplayFx.PIXEL_SHARP -> css.append("canvas,img{image-rendering:pixelated !important;image-rendering:crisp-edges !important;}")
+            DisplayFx.VIVID -> css.append("html{filter:saturate(1.35) contrast(1.12) !important;}")
+            DisplayFx.GAMEBOY -> css.append("html{filter:grayscale(1) sepia(0.85) hue-rotate(52deg) saturate(2.3) brightness(1.07) contrast(1.08) !important;}")
+        }
+        if (settings.stretchCanvas) {
+            css.append("canvas{width:100vw !important;height:100vh !important;}")
+        }
+        val sb = StringBuilder()
+        sb.append("(function(){try{")
+        sb.append("var oldS=document.getElementById('kf-fx-style');if(oldS)oldS.remove();")
+        sb.append("var oldOv=document.getElementById('kf-fx-overlay');if(oldOv)oldOv.remove();")
+        if (css.isNotEmpty()) {
+            val cssEscaped = css.toString().replace("\\", "\\\\").replace("'", "\\'")
+            sb.append("var st=document.createElement('style');st.id='kf-fx-style';st.textContent='")
+                .append(cssEscaped)
+                .append("';(document.head||document.documentElement).appendChild(st);")
+        }
+        if (fx == DisplayFx.CRT) {
+            sb.append("var ov=document.createElement('div');ov.id='kf-fx-overlay';")
+            sb.append("ov.style.cssText='position:fixed;inset:0;pointer-events:none;z-index:2147483647;")
+            sb.append("background:")
+            sb.append("repeating-linear-gradient(0deg,rgba(0,0,0,0.20) 0,rgba(0,0,0,0.20) 1px,transparent 1px,transparent 3px),")
+            sb.append("repeating-linear-gradient(90deg,rgba(255,0,60,0.045) 0,rgba(0,255,90,0.035) 1px,rgba(40,80,255,0.045) 2px,transparent 3px),")
+            sb.append("radial-gradient(ellipse at center,transparent 58%,rgba(0,0,0,0.32) 100%);';")
+            sb.append("(document.body||document.documentElement).appendChild(ov);")
+        }
+        if (settings.showFps) {
+            sb.append("if(!window.__kfFpsLoop){window.__kfFpsLoop=true;")
+            sb.append("var kfFrames=0,kfLast=performance.now();")
+            sb.append("var kfTick=function(t){kfFrames++;")
+            sb.append("if(t-kfLast>=500){var fps=Math.round(kfFrames*1000/(t-kfLast));kfFrames=0;kfLast=t;")
+            sb.append("try{var d=document.getElementById('kf-fps');")
+            sb.append("if(!d){d=document.createElement('div');d.id='kf-fps';")
+            sb.append("d.style.cssText='position:fixed;top:8px;left:8px;z-index:2147483646;pointer-events:none;background:rgba(0,0,0,0.55);color:#7CFC9A;font:600 12px monospace;padding:3px 7px;border-radius:6px;';")
+            sb.append("(document.body||document.documentElement).appendChild(d);}")
+            sb.append("d.textContent=fps+' FPS';}catch(e){}}")
+            sb.append("requestAnimationFrame(kfTick);};requestAnimationFrame(kfTick);}")
+        }
+        sb.append("}catch(e){}})();")
+        return sb.toString()
+    }
+
     /** CSS injected when the user turns the tap highlight off. */
     fun tapHighlightCss(): String =
         "*{-webkit-tap-highlight-color:transparent !important;}"

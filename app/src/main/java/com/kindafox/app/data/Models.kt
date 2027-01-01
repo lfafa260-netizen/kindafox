@@ -15,6 +15,9 @@ enum class FullscreenBehavior { NEVER, FOLLOW_MANIFEST, ALWAYS }
 
 enum class ViewportScaling { FIT, ORIGINAL, LARGE }
 
+/** Emulator-style display post-processing presets applied as CSS/SVG-style filters. */
+enum class DisplayFx { OFF, CRT, PIXEL_SHARP, VIVID, GAMEBOY }
+
 enum class HardwareAcceleration { AUTO, ON, OFF }
 
 enum class AudioPlayback { REQUIRE_GESTURE, ALLOW_AUTOPLAY, BLOCK }
@@ -45,6 +48,9 @@ data class KindaSettings(
     val showNavigationBar: Boolean = true,
     val zoomSupport: Boolean = true,
     val viewportScaling: ViewportScaling = ViewportScaling.FIT,
+    val displayFx: DisplayFx = DisplayFx.OFF,
+    val stretchCanvas: Boolean = false,
+    val showFps: Boolean = false,
     val hardwareAcceleration: HardwareAcceleration = HardwareAcceleration.AUTO,
     val audioPlayback: AudioPlayback = AudioPlayback.REQUIRE_GESTURE,
     val vibrationSupport: Boolean = true,
@@ -97,6 +103,9 @@ class SettingsStore(context: Context) {
             showNavigationBar = bool("showNavigationBar", d.showNavigationBar),
             zoomSupport = bool("zoomSupport", d.zoomSupport),
             viewportScaling = enum("viewportScaling", d.viewportScaling, ViewportScaling.values()),
+            displayFx = enum("displayFx", d.displayFx, DisplayFx.values()),
+            stretchCanvas = bool("stretchCanvas", d.stretchCanvas),
+            showFps = bool("showFps", d.showFps),
             hardwareAcceleration = enum("hardwareAcceleration", d.hardwareAcceleration, HardwareAcceleration.values()),
             audioPlayback = boolToAudio(prefs.getString("audioPlayback", null), d.audioPlayback),
             vibrationSupport = bool("vibrationSupport", d.vibrationSupport),
@@ -141,6 +150,9 @@ class SettingsStore(context: Context) {
             putBoolean("showNavigationBar", settings.showNavigationBar)
             putBoolean("zoomSupport", settings.zoomSupport)
             putString("viewportScaling", settings.viewportScaling.name)
+            putString("displayFx", settings.displayFx.name)
+            putBoolean("stretchCanvas", settings.stretchCanvas)
+            putBoolean("showFps", settings.showFps)
             putString("hardwareAcceleration", settings.hardwareAcceleration.name)
             putString("audioPlayback", settings.audioPlayback.name)
             putBoolean("vibrationSupport", settings.vibrationSupport)

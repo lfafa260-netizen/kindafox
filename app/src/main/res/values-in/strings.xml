@@ -114,4 +114,25 @@
     <string name="yes">Ya</string>
     <string name="no">Tidak</string>
     <string name="unknown">Tidak diketahui</string>
+    <string name="display_fx">Efek layar (shader)</string>
+    <string name="fx_off">Mati</string>
+    <string name="fx_crt">CRT scanlines</string>
+    <string name="fx_pixel_sharp">Pixel tajam (upscale)</string>
+    <string name="fx_vivid">Vivid</string>
+    <string name="fx_gameboy">Game Boy mono</string>
+    <string name="stretch_canvas">Rentangkan canvas ke layar penuh</string>
+    <string name="stretch_canvas_desc">Memperbesar canvas game hingga memenuhi layar. Bisa mengubah rasio aspek.</string>
+    <string name="show_fps">Tampilkan penghitung FPS</string>
+    <string name="show_fps_desc">Overlay frame rate kecil di sudut game.</string>
+    <string name="force_fullscreen">Paksa fullscreen</string>
+    <string name="exit_fullscreen">Keluar fullscreen</string>
+    <string name="quick_save_state">Simpan state cepat</string>
+    <string name="quick_load_state">Muat state cepat</string>
+    <string name="screenshot">Screenshot</string>
+    <string name="save_state_saved">State tersimpan</string>
+    <string name="save_state_loaded">State dimuat</string>
+    <string name="save_state_none">Belum ada state — gunakan Simpan state cepat dulu</string>
+    <string name="save_state_failed">Tidak dapat menyimpan state (game mungkin tidak memakai penyimpanan browser)</string>
+    <string name="screenshot_saved">Screenshot tersimpan di Pictures/KindaFox</string>
+    <string name="screenshot_failed">Screenshot gagal</string>
 </resources>
