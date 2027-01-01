@@ -67,6 +67,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -426,7 +427,10 @@ class RuntimeActivity : ComponentActivity() {
                         }
                     }
                     transport.webView = popup
-                    transport.sendToTarget()
+                    // WebViewTransport.sendToTarget() is not exposed to Kotlin; call it reflectively.
+                    runCatching {
+                        transport.javaClass.getMethod("sendToTarget").invoke(transport)
+                    }
                     return true
                 }
             }
