@@ -24,6 +24,13 @@ object CompatShims {
         sb.append("(function(){ if(window.__kindaFoxShimmed){return;} window.__kindaFoxShimmed=true;\n")
         sb.append("var KF_APP='").append(appJson).append("';\n")
         sb.append("var KF_APP_OBJ={}; try{KF_APP_OBJ=JSON.parse(KF_APP);}catch(e){}\n")
+        sb.append("""
+            try{
+              window.addEventListener('error',function(ev){
+                try{ console.error('[KindaFox] '+(ev.message||'error')+' @ '+(ev.filename||'')+':'+(ev.lineno||'?')); }catch(e){}
+              });
+            }catch(e){}
+            """.trimIndent()).append("\n")
 
         if (settings.compatibilityMaster && settings.shimMozApps) {
             sb.append("""

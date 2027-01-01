@@ -67,6 +67,7 @@ class LibraryManager(context: Context) {
             val parsed = parseManifestIn(dir)
             val entry = resolveEntryRelative(dir, parsed)
             val icon = parsed.iconRelative?.takeIf { rel -> File(dir, rel).isFile }
+                ?: findFallbackIcon(dir, parsed.manifestDirRelative)
             InstalledApp(
                 id = dir.name,
                 name = parsed.name?.takeIf { it.isNotBlank() } ?: meta.optString("name").ifBlank { dir.name },
@@ -150,7 +151,8 @@ class LibraryManager(context: Context) {
                 name = baseName,
                 dirName = id,
                 entryRelative = resolveEntryRelative(destination, parsed),
-                iconRelative = parsed.iconRelative?.takeIf { rel -> File(destination, rel).isFile },
+                iconRelative = parsed.iconRelative?.takeIf { rel -> File(destination, rel).isFile }
+                    ?: findFallbackIcon(destination, parsed.manifestDirRelative),
                 installedAt = System.currentTimeMillis(),
                 lastPlayedAt = 0L,
                 sizeBytes = sizeOf(destination),
@@ -231,18 +233,17 @@ class LibraryManager(context: Context) {
     }
 
     fun parseManifestFile(manifestFile: File, appRootDir: File): ParsedManifest {
-        val text = runCatching { manifestFile.readText() }.getOrDefault("")
+        // Marketplace manifests sometimes carry a UTF-8 BOM, which org.json rejects.
+        val text = PureUtils.stripBom(runCatching { manifestFile.readText() }.getOrDefault(""))
         if (text.isBlank()) return ParsedManifest(null, null, null, null, false, false, "")
         val json = runCatching { JSONObject(text) }.getOrNull()
             ?: return ParsedManifest(null, null, null, null, false, false, "")
         val manifestDir = manifestFile.parentFile ?: appRootDir
         val dirRel = relativePath(appRootDir, manifestDir)
 
-        val name = listOf(
-            json.optString("name"),
-            json.optString("short_name"),
-            json.optJSONObject("developer")?.optString("name") ?: ""
-        ).firstOrNull { it.isNotBlank() }
+        val name = localizedString(json.opt("name"), json.optString("default_locale"))
+            ?: localizedString(json.opt("short_name"), json.optString("default_locale"))
+            ?: json.optJSONObject("developer")?.optString("name")?.takeIf { it.isNotBlank() }
 
         fun resolveRel(raw: String?): String? {
             if (raw.isNullOrBlank()) return null
@@ -258,12 +259,79 @@ class LibraryManager(context: Context) {
         val entry = resolveRel(entryRaw)
 
         val icon = resolveIcon(json, manifestDir, appRootDir, dirRel)
+        // Firefox OS writes orientation as a string OR an array, e.g. ["portrait"].
         val orientation = listOf("orientation", "screen_orientation")
-            .firstNotNullOfOrNull { key -> json.optString(key).takeIf { it.isNotBlank() } }
+            .firstNotNullOfOrNull { key -> orientationString(json.opt(key)) }
         val fullscreen = json.optBoolean("fullscreen", false) ||
             json.optString("display").equals("fullscreen", true)
 
         return ParsedManifest(name, entry, icon, orientation, fullscreen, true, dirRel)
+    }
+
+    /** Reads a possibly-localized name: plain string, {"en-US": ...} object, or [string] array. */
+    private fun localizedString(value: Any?, defaultLocale: String): String? {
+        return when (value) {
+            is String -> value.takeIf { it.isNotBlank() }
+            is JSONObject -> {
+                val keys = listOf(defaultLocale, "en-US", "en").filter { it.isNotBlank() }
+                keys.firstNotNullOfOrNull { key -> value.optString(key).takeIf { it.isNotBlank() } }
+                    ?: value.keys().asSequence()
+                        .firstNotNullOfOrNull { key -> value.optString(key).takeIf { it.isNotBlank() } }
+            }
+            is org.json.JSONArray -> (0 until value.length())
+                .firstNotNullOfOrNull { i -> value.optString(i).takeIf { it.isNotBlank() } }
+            else -> null
+        }
+    }
+
+    private fun orientationString(value: Any?): String? {
+        return when (value) {
+            is String -> value.takeIf { it.isNotBlank() }
+            is org.json.JSONArray -> (0 until value.length())
+                .firstNotNullOfOrNull { i -> value.optString(i).takeIf { it.isNotBlank() } }
+            else -> null
+        }
+    }
+
+    /**
+     * Finds a usable icon inside the package when the manifest icon is missing
+     * or unparsable (e.g. BOM manifests). Prefers shallow, icon/logo-named,
+     * large bitmaps; skips screenshots/previews.
+     */
+    fun findFallbackIcon(appRootDir: File, manifestDirRelative: String): String? {
+        if (!appRootDir.isDirectory) return null
+        val roots = listOfNotNull(
+            manifestDirRelative.takeIf { it.isNotBlank() },
+            ""
+        ).distinct()
+        var bestRel: String? = null
+        var bestScore = Int.MIN_VALUE
+        for (rootRel in roots) {
+            val rootDir = if (rootRel.isBlank()) appRootDir else File(appRootDir, rootRel)
+            if (!rootDir.isDirectory) continue
+            rootDir.walkTopDown().maxDepth(3).forEach { file ->
+                if (!file.isFile) return@forEach
+                val ext = file.extension.lowercase()
+                if (ext !in setOf("png", "jpg", "jpeg", "webp")) return@forEach
+                val rel = relativePath(appRootDir, file)
+                val lower = rel.lowercase()
+                if (lower.contains("screenshot") || lower.contains("preview")) return@forEach
+                val name = file.name.lowercase()
+                var score = 0
+                if ("128" in name) score += 50
+                if ("icon" in name) score += 40
+                if ("logo" in name) score += 25
+                if (name.startsWith("apple-touch")) score += 30
+                score -= rel.count { it == '/' } * 5
+                val bounds = android.graphics.BitmapFactory.Options().apply { inJustDecodeBounds = true }
+                runCatching { android.graphics.BitmapFactory.decodeFile(file.absolutePath, bounds) }
+                val area = if (bounds.outWidth > 0 && bounds.outHeight > 0) bounds.outWidth * bounds.outHeight else 0
+                score += minOf(area / 4096, 20)
+                if (score > bestScore) { bestScore = score; bestRel = rel }
+            }
+            if (bestRel != null && bestScore >= 50) break
+        }
+        return bestRel
     }
 
     private fun resolveIcon(json: JSONObject, manifestDir: File, appRootDir: File, dirRel: String): String? {

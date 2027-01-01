@@ -47,6 +47,33 @@ class PureUtilsTest {
     }
 
     @Test
+    fun bomIsStripped() {
+        assertEquals("{\"name\":\"2048\"}", PureUtils.stripBom("\uFEFF{\"name\":\"2048\"}"))
+        assertEquals("abc", PureUtils.stripBom("abc"))
+    }
+
+    @Test
+    fun mimeTypesCoverGameAssets() {
+        assertEquals("text/html", PureUtils.mimeTypeForPath("index.html"))
+        assertEquals("text/javascript", PureUtils.mimeTypeForPath("js/game.MJS"))
+        assertEquals("application/wasm", PureUtils.mimeTypeForPath("game.wasm"))
+        assertEquals("image/png", PureUtils.mimeTypeForPath("img/logo-128.png"))
+        assertEquals("application/json", PureUtils.mimeTypeForPath("manifest.webapp"))
+        assertEquals("application/octet-stream", PureUtils.mimeTypeForPath("data.bin"))
+    }
+
+    @Test
+    fun byteRangeParsingWorks() {
+        assertEquals(0L..99L, PureUtils.parseByteRange("bytes=0-99", 1000))
+        assertEquals(500L..999L, PureUtils.parseByteRange("bytes=500-", 1000))
+        assertEquals(900L..999L, PureUtils.parseByteRange("bytes=-100", 1000))
+        assertEquals(990L..999L, PureUtils.parseByteRange("bytes=990-99999", 1000))
+        assertEquals(null, PureUtils.parseByteRange("bytes=1000-", 1000))
+        assertEquals(null, PureUtils.parseByteRange("bytes=0-10,20-30", 1000))
+        assertEquals(null, PureUtils.parseByteRange(null, 1000))
+    }
+
+    @Test
     fun formatBytesUsesReadableUnits() {
         assertEquals("512 B", PureUtils.formatBytes(512))
         assertEquals("1.5 KB", PureUtils.formatBytes(1536))
