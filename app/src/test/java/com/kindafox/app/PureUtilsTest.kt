@@ -58,7 +58,7 @@ class PureUtilsTest {
         assertEquals("text/javascript", PureUtils.mimeTypeForPath("js/game.MJS"))
         assertEquals("application/wasm", PureUtils.mimeTypeForPath("game.wasm"))
         assertEquals("image/png", PureUtils.mimeTypeForPath("img/logo-128.png"))
-        assertEquals("application/json", PureUtils.mimeTypeForPath("manifest.webapp"))
+        assertEquals("application/x-web-app-manifest+json", PureUtils.mimeTypeForPath("manifest.webapp"))
         assertEquals("application/octet-stream", PureUtils.mimeTypeForPath("data.bin"))
     }
 
