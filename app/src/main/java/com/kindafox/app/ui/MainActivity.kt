@@ -723,7 +723,7 @@ private fun EmptyHintCard(title: String, body: String) {
 private fun QuickAppCard(app: InstalledApp, onLaunch: () -> Unit, onMenu: () -> Unit) {
     Card(
         modifier = Modifier
-            .size(width = 168.dp, height = 132.dp)
+            .size(width = 168.dp, height = 112.dp)
             .clickable { onLaunch() }
     ) {
         Column(modifier = Modifier.padding(12.dp)) {
@@ -739,14 +739,6 @@ private fun QuickAppCard(app: InstalledApp, onLaunch: () -> Unit, onMenu: () -> 
                 app.name,
                 style = androidx.compose.material3.MaterialTheme.typography.titleSmall,
                 fontWeight = FontWeight.SemiBold,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis
-            )
-            Text(
-                if (app.lastPlayedAt > 0) stringResource(R.string.last_played, formatShortDateOnly(app.lastPlayedAt))
-                else stringResource(R.string.never_played),
-                style = androidx.compose.material3.MaterialTheme.typography.bodySmall,
-                color = androidx.compose.material3.MaterialTheme.colorScheme.onSurfaceVariant,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis
             )
@@ -772,13 +764,6 @@ private fun AppListRow(app: InstalledApp, onLaunch: () -> Unit, onMenu: () -> Un
                     app.name,
                     style = androidx.compose.material3.MaterialTheme.typography.titleSmall,
                     fontWeight = FontWeight.SemiBold,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis
-                )
-                Text(
-                    app.entryRelative.ifBlank { stringResource(R.string.unknown) },
-                    style = androidx.compose.material3.MaterialTheme.typography.bodySmall,
-                    color = androidx.compose.material3.MaterialTheme.colorScheme.onSurfaceVariant,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis
                 )
@@ -876,7 +861,7 @@ private fun AppMenuSheet(
                 Column {
                     Text(app.name, style = androidx.compose.material3.MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
                     Text(
-                        app.entryRelative.ifBlank { stringResource(R.string.no_entry_point) },
+                        PureUtils.formatBytes(app.sizeBytes),
                         style = androidx.compose.material3.MaterialTheme.typography.bodySmall,
                         color = androidx.compose.material3.MaterialTheme.colorScheme.onSurfaceVariant
                     )

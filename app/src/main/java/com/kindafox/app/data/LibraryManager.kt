@@ -8,7 +8,7 @@ import org.json.JSONObject
 import java.io.File
 import java.io.FileOutputStream
 import java.io.IOException
-import java.util.zip.ZipInputStream
+import java.util.zip.ZipFile
 
 data class InstalledApp(
     val id: String,
@@ -106,32 +106,61 @@ class LibraryManager(context: Context) {
         val staging = File(appsRoot, ".incoming-${System.currentTimeMillis()}")
         if (staging.exists()) staging.deleteRecursively()
         staging.mkdirs()
+        val tempZip = File(appContext.cacheDir, "import-${System.currentTimeMillis()}.zip")
         try {
-            val stream = appContext.contentResolver.openInputStream(uri)
+            // Copy the picked file to a seekable temp file first: extraction below
+            // uses ZipFile (central directory), because real Firefox Marketplace
+            // packages rebuilt by zip.js contain STORED *directory* entries that
+            // carry data-descriptor flags. Sequential readers such as Android's
+            // ZipInputStream reject those ("only DEFLATED entries can have EXT
+            // descriptor") and would abort the whole import at the first folder
+            // entry — which made every real ffapps package fail to install.
+            val inputStream = appContext.contentResolver.openInputStream(uri)
                 ?: throw IOException("Could not open the selected file.")
-            var totalBytes = 0L
-            var entries = 0
-            ZipInputStream(stream.buffered()).use { zip ->
-                var entry = zip.nextEntry
-                while (entry != null) {
-                    entries++
-                    val name = PureUtils.normalizeZipEntryName(entry.name)
-                    if (name.isNotBlank() && !name.endsWith("/")) {
-                        if (!PureUtils.isSafeZipEntry(staging, name)) {
-                            RuntimeLog.log("import", "Blocked unsafe zip entry: $name")
-                        } else {
-                            val outFile = File(staging, name)
-                            outFile.parentFile?.mkdirs()
-                            FileOutputStream(outFile).use { out ->
-                                totalBytes += zip.copyTo(out, bufferSize = 64 * 1024)
-                            }
-                            if (totalBytes > MAX_EXTRACTED_BYTES) {
-                                throw IOException("Package is too large to import safely.")
-                            }
+            var copiedBytes = 0L
+            inputStream.use { ins ->
+                FileOutputStream(tempZip).use { out ->
+                    val buf = ByteArray(64 * 1024)
+                    while (true) {
+                        val readCount = ins.read(buf)
+                        if (readCount < 0) break
+                        out.write(buf, 0, readCount)
+                        copiedBytes += readCount
+                        if (copiedBytes > MAX_EXTRACTED_BYTES) {
+                            throw IOException("Package is too large to import safely.")
                         }
                     }
-                    zip.closeEntry()
-                    entry = zip.nextEntry
+                }
+            }
+            var totalBytes = 0L
+            var entries = 0
+            ZipFile(tempZip).use { zip ->
+                val enumeration = zip.entries()
+                while (enumeration.hasMoreElements()) {
+                    val entry = enumeration.nextElement()
+                    entries++
+                    val name = PureUtils.normalizeZipEntryName(entry.name)
+                    if (name.isBlank() || name.endsWith("/")) continue
+                    if (!PureUtils.isSafeZipEntry(staging, name)) {
+                        RuntimeLog.log("import", "Blocked unsafe zip entry: $name")
+                        continue
+                    }
+                    if (entry.size > 0) {
+                        totalBytes += entry.size
+                        if (totalBytes > MAX_EXTRACTED_BYTES) {
+                            throw IOException("Package is too large to import safely.")
+                        }
+                    }
+                    val outFile = File(staging, name)
+                    outFile.parentFile?.mkdirs()
+                    runCatching {
+                        zip.getInputStream(entry).use { ins ->
+                            FileOutputStream(outFile).use { out -> ins.copyTo(out, bufferSize = 64 * 1024) }
+                        }
+                    }.onFailure { t ->
+                        RuntimeLog.log("import", "Skipped unreadable entry $name: ${t.message}")
+                        outFile.delete()
+                    }
                 }
             }
             if (entries == 0) throw IOException("That file is not a readable ZIP archive.")
@@ -166,6 +195,8 @@ class LibraryManager(context: Context) {
         } catch (t: Throwable) {
             staging.deleteRecursively()
             throw t
+        } finally {
+            runCatching { tempZip.delete() }
         }
     }
 
@@ -358,8 +389,15 @@ class LibraryManager(context: Context) {
                 }
                 if (src.isNotBlank()) sized.add(size to src)
             }
-            val best = sized.sortedByDescending { it.first }.firstOrNull()?.second
-            resolveRel(best)?.let { return it }
+            // Try sizes from largest down; some real manifests reference icon
+            // files that are not shipped in the package (e.g. Cut the Rope points
+            // at /fb.png), so keep the first candidate that exists on disk.
+            for ((_, src) in sized.sortedByDescending { it.first }) {
+                val rel = resolveRel(src) ?: continue
+                if (File(appRootDir, rel).isFile) return rel
+            }
+            sized.sortedByDescending { it.first }.firstOrNull()?.second
+                ?.let { resolveRel(it) }?.let { return it }
         }
         // Chromium: {"icons": [{"src": "...", "sizes": "192x192"}, ...]}
         val iconsArray = json.optJSONArray("icons")
@@ -369,6 +407,10 @@ class LibraryManager(context: Context) {
                 val src = obj.optString("src").takeIf { it.isNotBlank() } ?: return@mapNotNull null
                 val size = obj.optString("sizes").substringBefore('x').toIntOrNull() ?: 0
                 size to src
+            }
+            for ((_, src) in parsed.sortedByDescending { it.first }) {
+                val rel = resolveRel(src) ?: continue
+                if (File(appRootDir, rel).isFile) return rel
             }
             resolveRel(parsed.sortedByDescending { it.first }.firstOrNull()?.second)?.let { return it }
         }
