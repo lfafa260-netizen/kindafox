@@ -349,6 +349,9 @@ jobs:
               CREATE_ARGS+=(--prerelease)
               echo "No production signing secrets configured; publishing as a labelled pre-release."
             fi
-            gh release create "$TAG" "$ARM32_APK" "$ARM64_APK" "${CREATE_ARGS[@]}" 
+            gh release create "$TAG" "$ARM32_APK" "$ARM64_APK" "$SAMPLE_ZIP" "${CREATE_ARGS[@]}"
+          fi
+          echo "Published release $TAG"
+]}" 
           fi
           echo "Published release $TAG"
