@@ -56,6 +56,8 @@ android {
         create("release") {
             if (hasReleaseSigning) {
                 storeFile = file(releaseKeystorePath!!)
+                val ksPath = releaseKeystorePath!!.lowercase()
+                storeType = if (ksPath.endsWith(".p12") || ksPath.endsWith(".pkcs12")) "PKCS12" else "JKS"
                 storePassword = signingValue("KEYSTORE_PASSWORD")
                 keyAlias = signingValue("KEY_ALIAS")
                 keyPassword = signingValue("KEY_PASSWORD")

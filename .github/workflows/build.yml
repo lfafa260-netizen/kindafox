@@ -102,7 +102,7 @@ jobs:
         run: |
           set -euo pipefail
           if [[ -n "${KEYSTORE_BASE64:-}" ]]; then
-            KEYSTORE_PATH="$RUNNER_TEMP/kindafox-release.jks"
+            KEYSTORE_PATH="$RUNNER_TEMP/kindafox-release.p12"
             printf '%s' "$KEYSTORE_BASE64" | base64 --decode > "$KEYSTORE_PATH"
             echo "KEYSTORE_PATH=$KEYSTORE_PATH" >> "$GITHUB_ENV"
             echo "::notice::Release keystore decoded; release APKs will be signed."

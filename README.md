@@ -62,7 +62,7 @@ Actions secrets. Nothing credential-related is committed to this repository:
 
 | Secret              | Meaning                          |
 |---------------------|----------------------------------|
-| `KEYSTORE_BASE64`   | Base64-encoded release `.jks`    |
+| `KEYSTORE_BASE64`   | Base64-encoded release keystore (`.p12` or `.jks`) |
 | `KEYSTORE_PASSWORD` | Keystore password                |
 | `KEY_ALIAS`         | Signing key alias                |
 | `KEY_PASSWORD`      | Key password                     |
@@ -72,7 +72,7 @@ publishing an unsigned “release”. Non-tag CI builds still run and are clearl
 marked as unsigned artifacts.
 
 Generate the base64 value locally with
-`base64 -w0 kindafox-release.jks` and add it under
+`base64 -w0 kindafox-release.p12` and add it under
 *Settings → Secrets and variables → Actions*.
 
 ## Project layout

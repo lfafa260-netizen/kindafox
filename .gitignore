@@ -22,3 +22,6 @@ signing.properties
 .idea/
 *.iml
 .vscode/
+
+# Local signing handoff (keystore copies for the maintainer — never commit)
+signing-handoff/
