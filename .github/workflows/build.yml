@@ -128,10 +128,17 @@ jobs:
         run: |
           set -euo pipefail
           ./gradlew --version
-          ./gradlew :app:testArm32DebugUnitTest :app:testArm64DebugUnitTest \
+          if ! ./gradlew :app:testArm32DebugUnitTest :app:testArm64DebugUnitTest \
             -PappVersionName="${{ steps.version.outputs.version_name }}" \
             -PappVersionCode="${{ steps.version.outputs.version_code }}" \
-            --stacktrace
+            --stacktrace > "$RUNNER_TEMP/gradle-test.log" 2>&1; then
+            echo "## Gradle unit-test failure" >> "$GITHUB_STEP_SUMMARY"
+            grep -E '^e: |error:|FAILED|What went wrong|> Task' "$RUNNER_TEMP/gradle-test.log" | head -n 120 >> "$GITHUB_STEP_SUMMARY" || true
+            tail -n 250 "$RUNNER_TEMP/gradle-test.log" >> "$GITHUB_STEP_SUMMARY" || true
+            grep -E '^e: ' "$RUNNER_TEMP/gradle-test.log" | head -n 40 | while IFS= read -r line; do echo "::error::$line"; done || true
+            exit 1
+          fi
+          tail -n 30 "$RUNNER_TEMP/gradle-test.log"
 
       - name: Build ARM 32-bit and ARM 64-bit release APKs
         env:
@@ -141,10 +148,17 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          ./gradlew :app:assembleArm32Release :app:assembleArm64Release \
+          if ! ./gradlew :app:assembleArm32Release :app:assembleArm64Release \
             -PappVersionName="${{ steps.version.outputs.version_name }}" \
             -PappVersionCode="${{ steps.version.outputs.version_code }}" \
-            --stacktrace
+            --stacktrace > "$RUNNER_TEMP/gradle-build.log" 2>&1; then
+            echo "## Gradle assemble failure" >> "$GITHUB_STEP_SUMMARY"
+            grep -E '^e: |error:|FAILED|What went wrong|> Task' "$RUNNER_TEMP/gradle-build.log" | head -n 120 >> "$GITHUB_STEP_SUMMARY" || true
+            tail -n 250 "$RUNNER_TEMP/gradle-build.log" >> "$GITHUB_STEP_SUMMARY" || true
+            grep -E '^e: ' "$RUNNER_TEMP/gradle-build.log" | head -n 40 | while IFS= read -r line; do echo "::error::$line"; done || true
+            exit 1
+          fi
+          tail -n 30 "$RUNNER_TEMP/gradle-build.log"
 
       - name: Validate and rename APKs
         shell: bash
