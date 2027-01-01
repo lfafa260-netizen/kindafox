@@ -11,6 +11,7 @@ import android.view.KeyEvent
 import android.view.View
 import android.view.ViewGroup
 import android.view.WindowManager
+import android.webkit.ConsoleMessage
 import android.webkit.ValueCallback
 import android.webkit.WebChromeClient
 import android.webkit.WebResourceError
@@ -100,7 +101,12 @@ import com.kindafox.app.data.SettingsStore
 import com.kindafox.app.data.ViewportScaling
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
+import com.kindafox.app.util.PureUtils
+import java.io.ByteArrayInputStream
+import java.io.ByteArrayOutputStream
 import java.io.File
+import java.io.FileInputStream
+import java.io.InputStream
 
 class RuntimeActivity : ComponentActivity() {
 
@@ -119,6 +125,12 @@ class RuntimeActivity : ComponentActivity() {
     private var customViewCallback: WebChromeClient.CustomViewCallback? = null
     private var effectiveFullscreen by mutableStateOf(false)
     private var effectiveOrientationLabel by mutableStateOf("")
+
+    // Packaged apps are served from https://<appId>.kindafox/ (intercepted locally),
+    // giving each app a secure, persistent, isolated origin. file:// breaks ES
+    // modules, fetch()/XHR data loading and per-app storage for many games.
+    private var appHost: String = ""
+    private var appRootDir: File? = null
 
     private var fullscreenContainer: FrameLayout? = null
 
@@ -265,7 +277,14 @@ class RuntimeActivity : ComponentActivity() {
             RuntimeLog.log("runtime", "Entry point missing for ${currentApp.id}: ${currentApp.entryRelative}")
             return
         }
-        entryUrl = entryFile.toURI().toString()
+        appRootDir = manager.appDir(currentApp.id)
+        appHost = currentApp.id.lowercase() + ".kindafox"
+        entryUrl = Uri.Builder()
+            .scheme("https")
+            .authority(appHost)
+            .path("/" + currentApp.entryRelative)
+            .build()
+            .toString()
         currentUrl = entryUrl
         applySystemBars()
     }
@@ -320,8 +339,8 @@ class RuntimeActivity : ComponentActivity() {
                 javaScriptEnabled = this@RuntimeActivity.settings.javaScriptEnabled
                 domStorageEnabled = true
                 databaseEnabled = true
-                allowFileAccess = true
-                allowContentAccess = true
+                allowFileAccess = false
+                allowContentAccess = false
                 @Suppress("DEPRECATION")
                 mixedContentMode = WebSettings.MIXED_CONTENT_COMPATIBILITY_MODE
                 mediaPlaybackRequiresUserGesture =
@@ -372,6 +391,21 @@ class RuntimeActivity : ComponentActivity() {
             webChromeClient = object : WebChromeClient() {
                 override fun onProgressChanged(v: WebView?, progress: Int) {
                     pageProgress = progress
+                }
+
+                override fun onConsoleMessage(consoleMessage: ConsoleMessage?): Boolean {
+                    if (consoleMessage != null) {
+                        val level = consoleMessage.messageLevel()
+                        if (level == ConsoleMessage.MessageLevel.ERROR ||
+                            level == ConsoleMessage.MessageLevel.WARNING
+                        ) {
+                            RuntimeLog.log(
+                                "console",
+                                "${consoleMessage.sourceId()}:${consoleMessage.lineNumber()} ${consoleMessage.message()}"
+                            )
+                        }
+                    }
+                    return false
                 }
 
                 override fun onReceivedTitle(v: WebView?, title: String?) {
@@ -443,13 +477,21 @@ class RuntimeActivity : ComponentActivity() {
                     val url = request?.url?.toString() ?: return false
                     return when {
                         url.startsWith("file:") || url.startsWith("http://") ||
-                            url.startsWith("https://") || url.startsWith("about:") -> false
+                            url.startsWith("https://") || url.startsWith("about:") ||
+                            url.startsWith("data:") || url.startsWith("blob:") -> false
                         url.startsWith("intent://") || url.startsWith("market://") -> {
                             runCatching { this@RuntimeActivity.startActivity(Intent.parseUri(url, Intent.URI_INTENT_SCHEME)) }
                             true
                         }
                         else -> false
                     }
+                }
+
+                override fun shouldInterceptRequest(
+                    view: WebView?,
+                    request: WebResourceRequest?
+                ): WebResourceResponse? {
+                    return serveLocalApp(request)
                 }
 
                 override fun onPageStarted(view: WebView?, url: String?, favicon: android.graphics.Bitmap?) {
@@ -520,6 +562,93 @@ class RuntimeActivity : ComponentActivity() {
             }
         }
         return view
+    }
+
+    private fun serveLocalApp(request: WebResourceRequest?): WebResourceResponse? {
+        val uri = request?.url ?: return null
+        if (appHost.isBlank() || !uri.host.equals(appHost, ignoreCase = true)) return null
+        val root = appRootDir ?: return null
+        return runCatching {
+            val relPath = uri.pathSegments.filter { it.isNotBlank() }.joinToString("/")
+            var target = File(root, relPath.ifBlank { "index.html" })
+            if (target.isDirectory) target = File(target, "index.html")
+            val rootCanonical = root.canonicalFile
+            val targetCanonical = target.canonicalFile
+            if (!targetCanonical.path.startsWith(rootCanonical.path + File.separator) &&
+                targetCanonical.path != rootCanonical.path
+            ) {
+                return localResponse(403, "Forbidden", "text/plain", "UTF-8",
+                    ByteArrayInputStream(ByteArray(0)), emptyMap())
+            }
+            if (!targetCanonical.isFile) {
+                return localResponse(404, "Not Found", "text/plain", "UTF-8",
+                    ByteArrayInputStream("Not Found: $relPath".toByteArray()), emptyMap())
+            }
+            val mime = PureUtils.mimeTypeForPath(targetCanonical.name)
+            val encoding = if (PureUtils.isTextMime(mime)) "UTF-8" else null
+            val length = targetCanonical.length()
+            val isHead = request.method.equals("HEAD", ignoreCase = true)
+            val range = if (!isHead) PureUtils.parseByteRange(
+                request.requestHeaders?.get("Range") ?: request.requestHeaders?.get("range"),
+                length
+            ) else null
+            if (range != null) {
+                val sliceLength = (range.last - range.first + 1)
+                val bytes = ByteArrayOutputStream(sliceLength.toInt().coerceIn(0, 8 * 1024 * 1024))
+                FileInputStream(targetCanonical).use { input ->
+                    var toSkip = range.first
+                    while (toSkip > 0) {
+                        val skipped = input.skip(toSkip)
+                        if (skipped <= 0) break
+                        toSkip -= skipped
+                    }
+                    val buffer = ByteArray(8192)
+                    var remaining = sliceLength
+                    while (remaining > 0) {
+                        val read = input.read(buffer, 0, minOf(buffer.size.toLong(), remaining).toInt())
+                        if (read < 0) break
+                        bytes.write(buffer, 0, read)
+                        remaining -= read
+                    }
+                }
+                val slice = bytes.toByteArray()
+                localResponse(
+                    206, "Partial Content", mime, encoding, ByteArrayInputStream(slice),
+                    mapOf(
+                        "Content-Range" to "bytes ${range.first}-${range.last}/$length",
+                        "Content-Length" to slice.size.toString(),
+                        "Accept-Ranges" to "bytes"
+                    )
+                )
+            } else {
+                val stream: InputStream = if (isHead) ByteArrayInputStream(ByteArray(0))
+                    else FileInputStream(targetCanonical)
+                localResponse(
+                    if (isHead) 200 else 200, "OK", mime, encoding, stream,
+                    mapOf(
+                        "Content-Length" to length.toString(),
+                        "Accept-Ranges" to "bytes"
+                    )
+                )
+            }
+        }.getOrElse { t ->
+            RuntimeLog.log("runtime", "Local serve failed for ${uri}: ${t.message}")
+            null
+        }
+    }
+
+    private fun localResponse(
+        status: Int,
+        reason: String,
+        mime: String,
+        encoding: String?,
+        stream: InputStream,
+        headers: Map<String, String>
+    ): WebResourceResponse {
+        return WebResourceResponse(mime, encoding, stream).apply {
+            setStatusCodeAndReasonPhrase(status, reason)
+            responseHeaders = headers
+        }
     }
 
     private fun injectCompatibility(view: WebView?) {

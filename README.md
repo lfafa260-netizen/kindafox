@@ -4,7 +4,9 @@ KindaFox is an independent Android application runtime that installs and runs cl
 Firefox OS Open Web Apps and games. Import a packaged `.zip` app (with its
 `manifest.webapp`), and KindaFox reads the manifest, shows the app's original icon,
 and launches the app's entry point in a Material 3 launcher with a WebView-based
-runtime.
+runtime. Packaged apps are served from a per-app local `https://<app>.kindafox/`
+origin (intercepted on-device), so ES modules, `fetch()` data files and per-app
+`localStorage` work the way they did on Firefox OS — unlike raw `file://`.
 
 > KindaFox is an independent project inspired by the Firefox OS Open Web App
 > ecosystem. It is not an official Mozilla product and is not affiliated with or

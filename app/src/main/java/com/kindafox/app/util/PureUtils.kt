@@ -64,6 +64,75 @@ object PureUtils {
         }
     }
 
+    /** Strip a leading UTF-8 BOM, which breaks org.json parsing of marketplace manifests. */
+    fun stripBom(text: String): String = text.trimStart('\uFEFF')
+
+    /** MIME type by file extension, used when serving packaged apps over a local https origin. */
+    fun mimeTypeForPath(path: String): String {
+        val ext = path.substringAfterLast('.', "").lowercase(Locale.US)
+        return when (ext) {
+            "html", "htm" -> "text/html"
+            "js", "mjs" -> "text/javascript"
+            "css" -> "text/css"
+            "json", "webapp", "map" -> "application/json"
+            "png" -> "image/png"
+            "jpg", "jpeg" -> "image/jpeg"
+            "gif" -> "image/gif"
+            "svg" -> "image/svg+xml"
+            "webp" -> "image/webp"
+            "ico" -> "image/x-icon"
+            "bmp" -> "image/bmp"
+            "avif" -> "image/avif"
+            "woff" -> "font/woff"
+            "woff2" -> "font/woff2"
+            "ttf" -> "font/ttf"
+            "otf" -> "font/otf"
+            "eot" -> "application/vnd.ms-fontobject"
+            "mp3" -> "audio/mpeg"
+            "wav" -> "audio/wav"
+            "ogg", "oga" -> "audio/ogg"
+            "opus" -> "audio/opus"
+            "m4a" -> "audio/mp4"
+            "flac" -> "audio/flac"
+            "mp4", "m4v" -> "video/mp4"
+            "webm" -> "video/webm"
+            "ogv" -> "video/ogg"
+            "wasm" -> "application/wasm"
+            "txt", "md" -> "text/plain"
+            "xml" -> "text/xml"
+            else -> "application/octet-stream"
+        }
+    }
+
+    fun isTextMime(mimeType: String): Boolean =
+        mimeType.startsWith("text/") || mimeType.contains("javascript") ||
+            mimeType.contains("json") || mimeType == "image/svg+xml" || mimeType == "application/wasm"
+
+    /**
+     * Parses a single HTTP Range header ("bytes=start-end", "bytes=start-" or
+     * suffix "bytes=-n") against [fileLength]. Returns null for absent,
+     * malformed, multi-range or unsatisfiable headers (serve the full file).
+     */
+    fun parseByteRange(header: String?, fileLength: Long): LongRange? {
+        if (header.isNullOrBlank() || fileLength <= 0) return null
+        val spec = header.trim().removePrefix("bytes=").trim()
+        if (spec.contains(',')) return null
+        val dash = spec.indexOf('-')
+        if (dash < 0) return null
+        val startPart = spec.substring(0, dash).trim()
+        val endPart = spec.substring(dash + 1).trim()
+        return if (startPart.isEmpty()) {
+            val suffix = endPart.toLongOrNull() ?: return null
+            if (suffix <= 0) null else maxOf(0L, fileLength - suffix)..(fileLength - 1)
+        } else {
+            val start = startPart.toLongOrNull() ?: return null
+            if (start < 0 || start >= fileLength) return null
+            val end = endPart.toLongOrNull() ?: (fileLength - 1)
+            if (end < start) return null
+            start..minOf(end, fileLength - 1)
+        }
+    }
+
     /** Monotonic versionCode for a semver tag, e.g. 1.2.3 -> 10203. */
     fun versionCodeForSemver(semver: String): Int? {
         val (major, minor, patch) = parseSemver(semver) ?: return null
