@@ -1,0 +1,15 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- Platform splash/window themes only; all in-app styling is Material 3 (Compose). -->
+    <style name="Theme.KindaFox" parent="android:Theme.Material.NoActionBar">
+        <item name="android:windowBackground">@color/kindafox_window_background</item>
+        <item name="android:statusBarColor">@android:color/transparent</item>
+        <item name="android:navigationBarColor">@android:color/transparent</item>
+        <item name="android:windowLightStatusBar">false</item>
+    </style>
+    <style name="Theme.KindaFox.Runtime" parent="android:Theme.Material.NoActionBar">
+        <item name="android:windowBackground">@color/kindafox_runtime_background</item>
+        <item name="android:statusBarColor">@android:color/transparent</item>
+        <item name="android:navigationBarColor">@android:color/transparent</item>
+    </style>
+</resources>

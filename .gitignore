@@ -1,0 +1,27 @@
+# Gradle / Android build output — APKs are produced only by GitHub Actions.
+.gradle/
+build/
+app/build/
+*/build/
+local.properties
+captures/
+.externalNativeBuild/
+.cxx/
+*.apk
+*.aab
+*.apks
+
+# Signing material — never commit keystores or passwords.
+*.jks
+*.keystore
+keystore.properties
+signing.properties
+
+# OS / IDE
+.DS_Store
+.idea/
+*.iml
+.vscode/
+
+# Local signing handoff (keystore copies for the maintainer — never commit)
+signing-handoff/

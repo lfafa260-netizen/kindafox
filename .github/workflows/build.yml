@@ -1,0 +1,354 @@
+name: Android CI/CD
+
+# All Android compilation happens here, on GitHub-hosted Ubuntu runners.
+# The developer machine only edits source and pushes.
+#
+#   * workflow_dispatch        -> manual build (both ABIs, artifacts only)
+#   * push to main             -> CI build + tests (artifacts only)
+#   * push of a semver tag     -> build + GitHub Release with both APKs
+#                                 (production-signed when signing secrets are
+#                                  configured; otherwise a clearly labelled
+#                                  debug-signed PRE-release — see below)
+#                                 e.g. a tag named v1.0.0 publishes
+#                                 KindaFox-v1.0.0-arm32.apk and
+#                                 KindaFox-v1.0.0-arm64.apk
+#
+# Release signing uses GitHub secrets (never committed):
+#   KEYSTORE_BASE64, KEYSTORE_PASSWORD, KEY_ALIAS, KEY_PASSWORD
+# When those secrets are missing, tag builds publish a clearly labelled
+# debug-signed pre-release (installable test APKs, NOT production-signed)
+# instead of silently claiming a production release.
+
+on:
+  workflow_dispatch:
+  push:
+    branches:
+      - main
+      - "arena/**"
+    tags:
+      - "v*.*.*"
+  pull_request:
+    branches:
+      - main
+
+permissions:
+  contents: read
+
+concurrency:
+  group: android-${{ github.ref }}
+  cancel-in-progress: ${{ !startsWith(github.ref, 'refs/tags/v') }}
+
+jobs:
+  build:
+    name: Build ARM APKs
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    outputs:
+      signing_mode: ${{ steps.signing.outputs.mode }}
+    steps:
+      - name: Check out source
+        uses: actions/checkout@v4
+
+      - name: Determine version
+        id: version
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [[ "$GITHUB_REF" == refs/tags/v* ]]; then
+            TAG="${GITHUB_REF_NAME}"
+            if ! [[ "$TAG" =~ ^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$ ]]; then
+              echo "::error title=Invalid release tag::Tag '$TAG' must be semantic versioning, e.g. v1.0.0"
+              exit 1
+            fi
+            VERSION_NAME="${TAG#v}"
+            IFS='.' read -r MAJOR MINOR PATCH <<< "$VERSION_NAME"
+            VERSION_CODE=$(( MAJOR * 10000 + MINOR * 100 + PATCH ))
+          else
+            VERSION_NAME="$(grep -o 'orElse("[^"]*")' app/build.gradle.kts | head -n1 | sed 's/.*"\([^"]*\)".*/\1/' || true)"
+            if [[ -z "${VERSION_NAME:-}" ]]; then VERSION_NAME="1.0.0"; fi
+            VERSION_CODE=1
+          fi
+          echo "version_name=$VERSION_NAME" >> "$GITHUB_OUTPUT"
+          echo "version_code=$VERSION_CODE" >> "$GITHUB_OUTPUT"
+          echo "Resolved version: $VERSION_NAME (code $VERSION_CODE)"
+          {
+            echo "### KindaFox build"
+            echo "- Version: **$VERSION_NAME** (code $VERSION_CODE)"
+            echo "- Ref: \`$GITHUB_REF\`"
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Set up JDK 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+          cache: gradle
+
+      - name: Set up Android SDK
+        uses: android-actions/setup-android@v3
+        with:
+          packages: "platform-tools platforms;android-35 build-tools;35.0.0"
+
+      - name: Prepare release signing
+        id: signing
+        env:
+          KEYSTORE_BASE64: ${{ secrets.KEYSTORE_BASE64 }}
+          KEYSTORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
+          KEY_ALIAS: ${{ secrets.KEY_ALIAS }}
+          KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [[ -n "${KEYSTORE_BASE64:-}" ]]; then
+            KEYSTORE_PATH="$RUNNER_TEMP/kindafox-release.p12"
+            printf '%s' "$KEYSTORE_BASE64" | base64 --decode > "$KEYSTORE_PATH"
+            {
+              echo "KEYSTORE_PATH=$KEYSTORE_PATH"
+              echo "KEYSTORE_PASSWORD=${KEYSTORE_PASSWORD:-}"
+              echo "KEY_ALIAS=${KEY_ALIAS:-}"
+              echo "KEY_PASSWORD=${KEY_PASSWORD:-}"
+            } >> "$GITHUB_ENV"
+            echo "mode=configured" >> "$GITHUB_OUTPUT"
+            echo "::notice::Release keystore decoded; release APKs will be production-signed."
+            echo "- Signing: **configured (GitHub secrets)**" >> "$GITHUB_STEP_SUMMARY"
+          elif [[ "$GITHUB_REF" == refs/tags/v* ]]; then
+            DEBUG_KS="$HOME/.android/debug.keystore"
+            mkdir -p "$(dirname "$DEBUG_KS")"
+            if [[ ! -f "$DEBUG_KS" ]]; then
+              keytool -genkeypair -keystore "$DEBUG_KS" -alias androiddebugkey \
+                -keyalg RSA -keysize 2048 -validity 10000 \
+                -storepass android -keypass android \
+                -dname "CN=Android Debug,O=Android,C=US" >/dev/null 2>&1
+            fi
+            {
+              echo "KEYSTORE_PATH=$DEBUG_KS"
+              echo "KEYSTORE_PASSWORD=android"
+              echo "KEY_ALIAS=androiddebugkey"
+              echo "KEY_PASSWORD=android"
+            } >> "$GITHUB_ENV"
+            echo "mode=debug" >> "$GITHUB_OUTPUT"
+            echo "::warning title=Debug-signed pre-release::No production signing secrets (KEYSTORE_BASE64 etc.) are configured, so this tag build will be signed with a disposable debug key and published as a clearly labelled PRE-release. It is NOT production-signed; configure the secrets and tag a new version for a production release."
+            echo "- Signing: **debug bootstrap (pre-release only — no production secrets configured)**" >> "$GITHUB_STEP_SUMMARY"
+          else
+            echo "KEYSTORE_PATH=" >> "$GITHUB_ENV"
+            echo "mode=unsigned" >> "$GITHUB_OUTPUT"
+            echo "::warning title=Unsigned build::No KEYSTORE_BASE64 secret configured. This build is unsigned and must not be published as a production release."
+            echo "- Signing: **none (unsigned CI artifact only)**" >> "$GITHUB_STEP_SUMMARY"
+          fi
+
+      - name: Validate Gradle wrapper
+        uses: gradle/actions/wrapper-validation@v3
+
+      - name: Make Gradle wrapper executable
+        run: chmod +x ./gradlew
+
+      - name: Gradle validation + unit tests
+        shell: bash
+        run: |
+          set -euo pipefail
+          ./gradlew --version
+          if ! ./gradlew :app:testArm32DebugUnitTest :app:testArm64DebugUnitTest \
+            -PappVersionName="${{ steps.version.outputs.version_name }}" \
+            -PappVersionCode="${{ steps.version.outputs.version_code }}" \
+            --stacktrace > "$RUNNER_TEMP/gradle-test.log" 2>&1; then
+            echo "## Gradle unit-test failure" >> "$GITHUB_STEP_SUMMARY"
+            grep -E '^e: |error:|FAILED|What went wrong|> Task' "$RUNNER_TEMP/gradle-test.log" | head -n 120 >> "$GITHUB_STEP_SUMMARY" || true
+            tail -n 250 "$RUNNER_TEMP/gradle-test.log" >> "$GITHUB_STEP_SUMMARY" || true
+            grep -E '^e: ' "$RUNNER_TEMP/gradle-test.log" | head -n 40 | while IFS= read -r line; do echo "::error::$line"; done || true
+            exit 1
+          fi
+          tail -n 30 "$RUNNER_TEMP/gradle-test.log"
+
+      - name: Build ARM 32-bit and ARM 64-bit release APKs
+        shell: bash
+        run: |
+          set -euo pipefail
+          if ! ./gradlew :app:assembleArm32Release :app:assembleArm64Release \
+            -PappVersionName="${{ steps.version.outputs.version_name }}" \
+            -PappVersionCode="${{ steps.version.outputs.version_code }}" \
+            --stacktrace > "$RUNNER_TEMP/gradle-build.log" 2>&1; then
+            echo "## Gradle assemble failure" >> "$GITHUB_STEP_SUMMARY"
+            grep -E '^e: |error:|FAILED|What went wrong|> Task' "$RUNNER_TEMP/gradle-build.log" | head -n 120 >> "$GITHUB_STEP_SUMMARY" || true
+            tail -n 250 "$RUNNER_TEMP/gradle-build.log" >> "$GITHUB_STEP_SUMMARY" || true
+            grep -E '^e: ' "$RUNNER_TEMP/gradle-build.log" | head -n 40 | while IFS= read -r line; do echo "::error::$line"; done || true
+            exit 1
+          fi
+          tail -n 30 "$RUNNER_TEMP/gradle-build.log"
+
+      - name: Validate and rename APKs
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 - <<'PYEOF'
+          import os, subprocess, sys, zipfile, glob
+
+          version = os.environ["EXPECTED_VERSION"]
+          sdk_root = os.environ.get("ANDROID_SDK_ROOT") or os.environ.get("ANDROID_HOME") or ""
+          aapt = ""
+          for candidate in [
+              os.path.join(sdk_root, "build-tools", "35.0.0", "aapt"),
+              os.path.join(sdk_root, "build-tools", "35.0.0", "aapt2"),
+          ]:
+              if candidate and os.path.isfile(candidate):
+                  aapt = candidate
+                  break
+          if not aapt:
+              found = glob.glob(os.path.join(sdk_root, "build-tools", "*", "aapt*")) if sdk_root else []
+              aapt = found[0] if found else ""
+
+          expected = {
+              "arm32": ("armeabi-v7a", "app/build/outputs/apk/arm32/release/*.apk"),
+              "arm64": ("arm64-v8a", "app/build/outputs/apk/arm64/release/*.apk"),
+          }
+          os.makedirs("dist", exist_ok=True)
+          failures = []
+          for label, (abi, pattern) in expected.items():
+              apks = sorted(glob.glob(pattern))
+              if not apks:
+                  failures.append(f"{label}: no APK found matching {pattern}")
+                  continue
+              apk = apks[0]
+              if not os.path.isfile(apk) or os.path.getsize(apk) == 0:
+                  failures.append(f"{label}: APK {apk} is missing or empty")
+                  continue
+              with zipfile.ZipFile(apk) as zf:
+                  names = zf.namelist()
+                  for required in ("AndroidManifest.xml", "classes.dex", "resources.arsc"):
+                      if required not in names:
+                          failures.append(f"{label}: {required} missing from APK")
+                  native_abis = sorted({n.split("/")[1] for n in names if n.startswith("lib/") and len(n.split("/")) > 1})
+                  for native_abi in native_abis:
+                      if native_abi != abi:
+                          failures.append(f"{label}: unexpected native ABI {native_abi} (expected {abi})")
+              if aapt:
+                  proc = subprocess.run([aapt, "dump", "badging", apk], capture_output=True, text=True)
+                  badging = proc.stdout + proc.stderr
+                  if "name='com.kindafox.app'" not in badging:
+                      failures.append(f"{label}: package id is not com.kindafox.app")
+                  if f"versionName='{version}'" not in badging:
+                      failures.append(f"{label}: versionName '{version}' not found in badging output")
+                  else:
+                      print(f"{label}: package/version OK")
+              else:
+                  print(f"{label}: aapt not found; zip-level validation only", file=sys.stderr)
+              dest = f"dist/KindaFox-v{version}-{label}.apk"
+              import shutil
+              shutil.copyfile(apk, dest)
+              print(f"{label}: {apk} -> {dest} ({os.path.getsize(dest)} bytes)")
+          if failures:
+              for failure in failures:
+                  print(f"::error::{failure}")
+              sys.exit(1)
+          PYEOF
+        env:
+          EXPECTED_VERSION: ${{ steps.version.outputs.version_name }}
+
+      - name: Upload APK artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: kindafox-apks
+          path: dist/KindaFox-*.apk
+          if-no-files-found: error
+          retention-days: 30
+
+      - name: Upload build logs on failure
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: build-logs-${{ github.run_id }}
+          path: |
+            app/build/reports/**
+            app/build/test-results/**
+            app/build/outputs/logs/**
+          if-no-files-found: ignore
+          retention-days: 14
+
+  release:
+    name: Publish GitHub Release
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: build
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: write
+    steps:
+      - name: Download APK artifacts
+        uses: actions/download-artifact@v4
+        with:
+          name: kindafox-apks
+          path: dist
+
+      - name: Verify release assets
+        shell: bash
+        run: |
+          set -euo pipefail
+          TAG="${GITHUB_REF_NAME}"
+          if ! [[ "$TAG" =~ ^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$ ]]; then
+            echo "::error title=Invalid release tag::Tag '$TAG' must be semantic versioning, e.g. v1.0.0"
+            exit 1
+          fi
+          VERSION_NAME="${TAG#v}"
+          for LABEL in arm32 arm64; do
+            APK="dist/KindaFox-v${VERSION_NAME}-${LABEL}.apk"
+            if [[ ! -s "$APK" ]]; then
+              echo "::error title=Missing release asset::Expected $APK but it was not produced. Refusing to publish an incomplete release."
+              exit 1
+            fi
+            python3 -c "import zipfile,sys; z=zipfile.ZipFile(sys.argv[1]); assert 'AndroidManifest.xml' in z.namelist() and 'classes.dex' in z.namelist(), 'APK missing required entries'" "$APK"
+            echo "OK: $APK ($(stat -c%s "$APK") bytes)"
+          done
+
+      - name: Write release notes
+        env:
+          SIGNING_MODE: ${{ needs.build.outputs.signing_mode }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          VERSION_NAME="${GITHUB_REF_NAME#v}"
+          {
+            echo "## KindaFox v${VERSION_NAME}"
+            echo ""
+            echo "KindaFox is an independent application runtime inspired by the Firefox OS Open Web App ecosystem. It is not an official Mozilla product."
+            echo ""
+            echo "### Downloads"
+            echo ""
+            echo "- **KindaFox-v${VERSION_NAME}-arm32.apk** — for 32-bit ARM devices (\`armeabi-v7a\`)"
+            echo "- **KindaFox-v${VERSION_NAME}-arm64.apk** — for 64-bit ARM devices (\`arm64-v8a\`)"
+            echo ""
+            echo "Install the APK that matches your device architecture. Both APKs share the same package id (\`com.kindafox.app\`)."
+            echo ""
+            if [[ "${SIGNING_MODE:-}" == "configured" ]]; then
+              echo "These release APKs are signed with the project production release key and can be updated in place by future signed releases."
+            elif [[ "${SIGNING_MODE:-}" == "debug" ]]; then
+              echo "**Pre-release — debug-signed:** no production signing secrets (\`KEYSTORE_BASE64\` etc.) are configured in this repository, so these APKs were signed with a disposable debug key to produce installable test builds. They are **not** signed with the production release key, and future production-signed builds will not install as updates over this build (uninstall it first). Configure the signing secrets described in the README and tag a new version for a production release."
+            else
+              echo "**Warning:** these APKs are unsigned and cannot be installed until signed."
+            fi
+            echo ""
+            echo "Built entirely by GitHub Actions from tag \`${GITHUB_REF_NAME}\`."
+          } > release-notes.md
+          cat release-notes.md
+
+      - name: Publish GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          SIGNING_MODE: ${{ needs.build.outputs.signing_mode }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          TAG="${GITHUB_REF_NAME}"
+          VERSION_NAME="${TAG#v}"
+          ARM32_APK="dist/KindaFox-v${VERSION_NAME}-arm32.apk"
+          ARM64_APK="dist/KindaFox-v${VERSION_NAME}-arm64.apk"
+          if gh release view "$TAG" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            echo "Release $TAG already exists; uploading assets (clobbering)."
+            gh release upload "$TAG" "$ARM32_APK" "$ARM64_APK" --repo "$GITHUB_REPOSITORY" --clobber
+          else
+            CREATE_ARGS=(--repo "$GITHUB_REPOSITORY" --title "KindaFox v${VERSION_NAME}" --notes-file release-notes.md)
+            if [[ "${SIGNING_MODE:-}" != "configured" ]]; then
+              CREATE_ARGS+=(--prerelease)
+              echo "No production signing secrets configured; publishing as a labelled pre-release."
+            fi
+            gh release create "$TAG" "$ARM32_APK" "$ARM64_APK" "${CREATE_ARGS[@]}" 
+          fi
+          echo "Published release $TAG"

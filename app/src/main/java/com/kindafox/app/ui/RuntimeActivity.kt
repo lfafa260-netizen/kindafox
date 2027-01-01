@@ -1,0 +1,903 @@
+package com.kindafox.app.ui
+
+import android.app.Activity
+import android.content.Context
+import android.content.Intent
+import android.content.pm.ActivityInfo
+import android.net.Uri
+import android.os.Bundle
+import android.os.SystemClock
+import android.view.KeyEvent
+import android.view.View
+import android.view.ViewGroup
+import android.view.WindowManager
+import android.webkit.ValueCallback
+import android.webkit.WebChromeClient
+import android.webkit.WebResourceError
+import android.webkit.WebResourceRequest
+import android.webkit.WebResourceResponse
+import android.webkit.WebSettings
+import android.webkit.WebView
+import android.webkit.WebViewClient
+import android.widget.FrameLayout
+import androidx.activity.ComponentActivity
+import androidx.activity.compose.BackHandler
+import androidx.activity.compose.setContent
+import androidx.activity.enableEdgeToEdge
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBars
+import androidx.compose.foundation.layout.windowInsetsPadding
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.MoreVert
+import androidx.compose.material.icons.filled.PlayArrow
+import androidx.compose.material.icons.filled.Refresh
+import androidx.compose.material.icons.filled.ExitToApp
+import androidx.compose.material.icons.filled.Info
+import androidx.compose.material.icons.automirrored.filled.List
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Button
+import androidx.compose.material3.Card
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.LinearProgressIndicator
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.ModalBottomSheet
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.material3.rememberModalBottomSheetState
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.viewinterop.AndroidView
+import androidx.core.view.WindowCompat
+import androidx.core.view.WindowInsetsCompat
+import androidx.core.view.WindowInsetsControllerCompat
+import androidx.webkit.WebViewCompat
+import com.kindafox.app.R
+import com.kindafox.app.data.AudioPlayback
+import com.kindafox.app.data.BackBehavior
+import com.kindafox.app.data.CompatShims
+import com.kindafox.app.data.HardwareAcceleration
+import com.kindafox.app.data.InstalledApp
+import com.kindafox.app.data.KindaSettings
+import com.kindafox.app.data.LibraryManager
+import com.kindafox.app.data.LocaleSettingsReader
+import com.kindafox.app.data.OrientationChoice
+import com.kindafox.app.data.FullscreenBehavior
+import com.kindafox.app.data.RuntimeInfo
+import com.kindafox.app.data.RuntimeLog
+import com.kindafox.app.data.SettingsStore
+import com.kindafox.app.data.ViewportScaling
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
+import java.io.File
+
+class RuntimeActivity : ComponentActivity() {
+
+    private var settings: KindaSettings = KindaSettings()
+    private var webView: WebView? = null
+    private var app: InstalledApp? = null
+    private var entryUrl: String = ""
+
+    private var appState by mutableStateOf<InstalledApp?>(null)
+    private var appMissing by mutableStateOf(false)
+    private var menuOpen by mutableStateOf(false)
+    private var loadError by mutableStateOf<String?>(null)
+    private var currentUrl by mutableStateOf("")
+    private var pageProgress by mutableIntStateOf(0)
+    private var customViewState by mutableStateOf<View?>(null)
+    private var customViewCallback: WebChromeClient.CustomViewCallback? = null
+    private var effectiveFullscreen by mutableStateOf(false)
+    private var effectiveOrientationLabel by mutableStateOf("")
+
+    private var fullscreenContainer: FrameLayout? = null
+
+    private var filePathCallback: ValueCallback<Array<Uri>>? = null
+    private val fileChooserLauncher = registerForActivityResult(
+        ActivityResultContracts.StartActivityForResult()
+    ) { result ->
+        val uris = runCatching {
+            WebChromeClient.FileChooserParams.parseResult(result.resultCode, result.data)
+        }.getOrNull()
+        filePathCallback?.onReceiveValue(uris)
+        filePathCallback = null
+    }
+
+    override fun attachBaseContext(newBase: Context) {
+        super.attachBaseContext(wrapWithLanguage(newBase, LocaleSettingsReader.languageOf(newBase)))
+    }
+
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        enableEdgeToEdge()
+        settings = SettingsStore(this).load()
+        WebView.setWebContentsDebuggingEnabled(settings.effectiveDebugging)
+
+        val appId = intent.getStringExtra(EXTRA_APP_ID) ?: ""
+        requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
+
+        setContent {
+            KindaFoxTheme(themeMode = settings.themeMode, dynamicColor = settings.dynamicColor) {
+                Surface(modifier = Modifier.fillMaxSize(), color = Color.Black) {
+                    RuntimeContent()
+                }
+            }
+        }
+
+        Thread {
+            val manager = LibraryManager(applicationContext)
+            val found = runCatching { manager.appById(appId) }.getOrNull()
+            runOnUiThread {
+                if (found == null) {
+                    appMissing = true
+                    RuntimeLog.log("runtime", "App not found: $appId")
+                } else {
+                    app = found
+                    appState = found
+                    applyRuntimeConfiguration(found, manager)
+                    RuntimeLog.log("runtime", "Launching ${found.id} entry=${found.entryRelative}")
+                }
+            }
+        }.start()
+    }
+
+    override fun onResume() {
+        super.onResume()
+        webView?.onResume()
+    }
+
+    override fun onPause() {
+        super.onPause()
+        webView?.onPause()
+    }
+
+    override fun onDestroy() {
+        hideCustomViewIfPresent()
+        webView?.let { view ->
+            (view.parent as? ViewGroup)?.removeView(view)
+            view.stopLoading()
+            view.destroy()
+        }
+        webView = null
+        super.onDestroy()
+    }
+
+    override fun dispatchKeyEvent(event: KeyEvent): Boolean {
+        // ESC / F12 / MENU provide a consistent exit mechanism even when keyboard
+        // input to the game itself is disabled.
+        if (event.action == KeyEvent.ACTION_DOWN) {
+            if (event.keyCode == KeyEvent.KEYCODE_ESCAPE || event.keyCode == KeyEvent.KEYCODE_F12) {
+                if (customViewState == null) {
+                    menuOpen = true
+                    return true
+                }
+            }
+        }
+        return super.dispatchKeyEvent(event)
+    }
+
+    // ---------- Configuration resolution (per-app override > manifest > user default) ----------
+
+    private fun resolveOrientation(currentApp: InstalledApp): Int {
+        fun fromString(value: String?, fallback: Int): Int {
+            val v = value?.lowercase() ?: return fallback
+            return when {
+                v.contains("landscape") -> ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
+                v.contains("portrait") -> ActivityInfo.SCREEN_ORIENTATION_SENSOR_PORTRAIT
+                v.contains("sensor") || v.contains("auto") -> ActivityInfo.SCREEN_ORIENTATION_SENSOR
+                else -> fallback
+            }
+        }
+        val label: String
+        val code: Int
+        when (currentApp.overrideOrientation) {
+            "portrait" -> { code = ActivityInfo.SCREEN_ORIENTATION_SENSOR_PORTRAIT; label = "portrait (app override)" }
+            "landscape" -> { code = ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE; label = "landscape (app override)" }
+            "auto" -> { code = ActivityInfo.SCREEN_ORIENTATION_SENSOR; label = "sensor (app override)" }
+            else -> {
+                val manifestCode = fromString(currentApp.manifestOrientation, ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED)
+                if (manifestCode != ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED) {
+                    code = manifestCode; label = "manifest (${currentApp.manifestOrientation})"
+                } else {
+                    code = when (settings.defaultOrientation) {
+                        OrientationChoice.PORTRAIT -> ActivityInfo.SCREEN_ORIENTATION_SENSOR_PORTRAIT
+                        OrientationChoice.LANDSCAPE -> ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
+                        OrientationChoice.SENSOR -> ActivityInfo.SCREEN_ORIENTATION_SENSOR
+                        OrientationChoice.AUTO -> ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
+                    }
+                    label = settings.defaultOrientation.name.lowercase()
+                }
+            }
+        }
+        effectiveOrientationLabel = label
+        return code
+    }
+
+    private fun resolveFullscreen(currentApp: InstalledApp): Boolean {
+        return when (currentApp.overrideFullscreen) {
+            "on" -> true
+            "off" -> false
+            else -> when (settings.fullscreenBehavior) {
+                FullscreenBehavior.NEVER -> false
+                FullscreenBehavior.ALWAYS -> true
+                FullscreenBehavior.FOLLOW_MANIFEST -> currentApp.manifestFullscreen
+            }
+        }
+    }
+
+    private fun applyRuntimeConfiguration(currentApp: InstalledApp, manager: LibraryManager) {
+        requestedOrientation = resolveOrientation(currentApp)
+        effectiveFullscreen = resolveFullscreen(currentApp)
+        val entryFile = if (currentApp.entryRelative.isBlank()) null
+            else File(manager.appDir(currentApp.id), currentApp.entryRelative)
+        if (entryFile == null || !entryFile.isFile) {
+            appMissing = true
+            RuntimeLog.log("runtime", "Entry point missing for ${currentApp.id}: ${currentApp.entryRelative}")
+            return
+        }
+        entryUrl = entryFile.toURI().toString()
+        currentUrl = entryUrl
+        applySystemBars()
+    }
+
+    private fun applySystemBars() {
+        val hideStatus = (effectiveFullscreen || customViewState != null) && !settings.showStatusBar
+        val hideNav = (effectiveFullscreen || customViewState != null) && !settings.showNavigationBar
+        WindowCompat.setDecorFitsSystemWindows(window, false)
+        val controller = WindowInsetsControllerCompat(window, window.decorView)
+        if (hideStatus) {
+            window.addFlags(WindowManager.LayoutParams.FLAG_FULLSCREEN)
+            controller.hide(WindowInsetsCompat.Type.statusBars())
+        } else {
+            window.clearFlags(WindowManager.LayoutParams.FLAG_FULLSCREEN)
+            controller.show(WindowInsetsCompat.Type.statusBars())
+        }
+        if (hideNav) {
+            controller.hide(WindowInsetsCompat.Type.navigationBars())
+            controller.systemBarsBehavior = WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
+        } else {
+            controller.show(WindowInsetsCompat.Type.navigationBars())
+        }
+    }
+
+    private fun hideCustomViewIfPresent() {
+        customViewState?.let { view ->
+            (view.parent as? ViewGroup)?.removeView(view)
+        }
+        customViewCallback?.onCustomViewHidden()
+        customViewState = null
+        customViewCallback = null
+        applySystemBars()
+    }
+
+    // ---------- WebView ----------
+
+    private fun createWebView(context: Context): WebView {
+        val currentApp = app
+        val manager = LibraryManager(context)
+        @Suppress("DEPRECATION")
+        val view = WebView(context).apply {
+            layoutParams = FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.MATCH_PARENT
+            )
+            if (this@RuntimeActivity.settings.hardwareAcceleration == HardwareAcceleration.OFF) {
+                setLayerType(View.LAYER_TYPE_SOFTWARE, null)
+            } else {
+                setLayerType(View.LAYER_TYPE_HARDWARE, null)
+            }
+            settings.apply {
+                javaScriptEnabled = this@RuntimeActivity.settings.javaScriptEnabled
+                domStorageEnabled = true
+                databaseEnabled = true
+                allowFileAccess = true
+                allowContentAccess = true
+                @Suppress("DEPRECATION")
+                mixedContentMode = WebSettings.MIXED_CONTENT_COMPATIBILITY_MODE
+                mediaPlaybackRequiresUserGesture =
+                    this@RuntimeActivity.settings.audioPlayback != AudioPlayback.ALLOW_AUTOPLAY
+                setSupportZoom(this@RuntimeActivity.settings.zoomSupport)
+                builtInZoomControls = this@RuntimeActivity.settings.zoomSupport
+                displayZoomControls = false
+                when (this@RuntimeActivity.settings.viewportScaling) {
+                    ViewportScaling.FIT -> {
+                        useWideViewPort = true
+                        loadWithOverviewMode = true
+                        textZoom = 100
+                    }
+                    ViewportScaling.ORIGINAL -> {
+                        useWideViewPort = false
+                        loadWithOverviewMode = false
+                        textZoom = 100
+                    }
+                    ViewportScaling.LARGE -> {
+                        useWideViewPort = false
+                        loadWithOverviewMode = false
+                        textZoom = 125
+                    }
+                }
+                loadsImagesAutomatically = true
+                cacheMode = WebSettings.LOAD_DEFAULT
+                @Suppress("DEPRECATION")
+                setGeolocationEnabled(false)
+            }
+
+            // Touch / keyboard preferences are enforced here so the rest of the
+            // overlay continues to work even when game input is restricted.
+            setOnTouchListener { _, _ -> !this@RuntimeActivity.settings.touchscreenInput }
+            setOnKeyListener { v, keyCode, event ->
+                if (event.action == KeyEvent.ACTION_DOWN && keyCode != KeyEvent.KEYCODE_BACK &&
+                    keyCode != KeyEvent.KEYCODE_ESCAPE
+                ) {
+                    if (!this@RuntimeActivity.settings.keyboardInput) return@setOnKeyListener true
+                    if (this@RuntimeActivity.settings.physicalKeyboard ==
+                        com.kindafox.app.data.PhysicalKeyboard.CAPTURE
+                    ) {
+                        v.requestFocus()
+                    }
+                }
+                false
+            }
+
+            webChromeClient = object : WebChromeClient() {
+                override fun onProgressChanged(v: WebView?, progress: Int) {
+                    pageProgress = progress
+                }
+
+                override fun onReceivedTitle(v: WebView?, title: String?) {
+                    if (!title.isNullOrBlank()) RuntimeLog.log("runtime", "Title: $title")
+                }
+
+                override fun onShowCustomView(customView: View?, callback: CustomViewCallback?) {
+                    if (customView == null) return
+                    customViewCallback = callback
+                    customViewState = customView
+                    applySystemBars()
+                }
+
+                override fun onHideCustomView() {
+                    hideCustomViewIfPresent()
+                }
+
+                override fun onShowFileChooser(
+                    webView: WebView?,
+                    filePathCallbackIn: ValueCallback<Array<Uri>>?,
+                    fileChooserParams: FileChooserParams?
+                ): Boolean {
+                    filePathCallback?.onReceiveValue(null)
+                    filePathCallback = filePathCallbackIn
+                    return runCatching {
+                        val intent = fileChooserParams?.createIntent()
+                            ?: Intent(Intent.ACTION_GET_CONTENT).apply {
+                                type = "*/*"
+                                addCategory(Intent.CATEGORY_OPENABLE)
+                            }
+                        fileChooserLauncher.launch(intent)
+                        true
+                    }.getOrDefault(false)
+                }
+
+                override fun onCreateWindow(
+                    v: WebView?,
+                    isDialog: Boolean,
+                    isUserGesture: Boolean,
+                    resultMsg: android.os.Message?
+                ): Boolean {
+                    // Load target=_blank popups in the same view instead of dropping them.
+                    val transport = resultMsg?.obj as? WebView.WebViewTransport ?: return false
+                    val popup = WebView(this@RuntimeActivity)
+                    popup.webViewClient = object : WebViewClient() {
+                        override fun shouldOverrideUrlLoading(
+                            view: WebView?,
+                            request: WebResourceRequest?
+                        ): Boolean {
+                            val url = request?.url?.toString() ?: return false
+                            v?.loadUrl(url)
+                            return true
+                        }
+                    }
+                    transport.webView = popup
+                    // WebViewTransport.sendToTarget() is not exposed to Kotlin; call it reflectively.
+                    runCatching {
+                        transport.javaClass.getMethod("sendToTarget").invoke(transport)
+                    }
+                    return true
+                }
+            }
+
+            webViewClient = object : WebViewClient() {
+                override fun shouldOverrideUrlLoading(
+                    view: WebView?,
+                    request: WebResourceRequest?
+                ): Boolean {
+                    val url = request?.url?.toString() ?: return false
+                    return when {
+                        url.startsWith("file:") || url.startsWith("http://") ||
+                            url.startsWith("https://") || url.startsWith("about:") -> false
+                        url.startsWith("intent://") || url.startsWith("market://") -> {
+                            runCatching { this@RuntimeActivity.startActivity(Intent.parseUri(url, Intent.URI_INTENT_SCHEME)) }
+                            true
+                        }
+                        else -> false
+                    }
+                }
+
+                override fun onPageStarted(view: WebView?, url: String?, favicon: android.graphics.Bitmap?) {
+                    currentUrl = url ?: currentUrl
+                    loadError = null
+                    pageProgress = 0
+                    injectCompatibility(view)
+                }
+
+                override fun onPageFinished(view: WebView?, url: String?) {
+                    currentUrl = url ?: currentUrl
+                    pageProgress = 100
+                    injectCompatibility(view)
+                }
+
+                override fun onReceivedError(
+                    view: WebView?,
+                    request: WebResourceRequest?,
+                    error: WebResourceError?
+                ) {
+                    if (request?.isForMainFrame == true) {
+                        val description = error?.description?.toString() ?: "Unknown error"
+                        RuntimeLog.log("runtime", "Page error (${currentApp?.id}): $description at ${request.url}")
+                        loadError = description
+                    }
+                }
+
+                override fun onReceivedHttpError(
+                    view: WebView?,
+                    request: WebResourceRequest?,
+                    errorResponse: WebResourceResponse?
+                ) {
+                    RuntimeLog.log(
+                        "runtime",
+                        "HTTP ${errorResponse?.statusCode} for ${request?.url}"
+                    )
+                }
+
+                override fun onRenderProcessGone(view: WebView?, detail: android.webkit.RenderProcessGoneDetail?): Boolean {
+                    RuntimeLog.log("runtime", "Render process gone; recreating runtime")
+                    runCatching { view?.destroy() }
+                    webView = null
+                    recreate()
+                    return true
+                }
+            }
+        }
+
+        // Document-start shims (AndroidX WebKit) with the onPageStarted injection as fallback.
+        if (currentApp != null) {
+            val script = CompatShims.buildScript(
+                settings = settings.copy(
+                    compatibilityMaster = settings.compatibilityMaster
+                ),
+                appName = currentApp.name,
+                entryPoint = currentApp.entryRelative
+            )
+            runCatching {
+                WebViewCompat.addDocumentStartJavaScript(view, script, setOf("*"))
+            }
+            runCatching {
+                if (!settings.tapHighlight) {
+                    view.evaluateJavascript(
+                        "document.addEventListener('DOMContentLoaded',function(){var s=document.createElement('style');s.textContent_list=1;});",
+                        null
+                    )
+                }
+            }
+        }
+        return view
+    }
+
+    private fun injectCompatibility(view: WebView?) {
+        val target = view ?: return
+        val currentApp = app ?: return
+        val script = CompatShims.buildScript(settings, currentApp.name, currentApp.entryRelative)
+        target.evaluateJavascript(script, null)
+        if (!settings.tapHighlight) {
+            val css = CompatShims.tapHighlightCss().replace("'", "\\'")
+            target.evaluateJavascript(
+                "(function(){var s=document.createElement('style');s.textContent='$css';(document.head||document.documentElement).appendChild(s);})();",
+                null
+            )
+        }
+    }
+
+    private fun restartApp() {
+        loadError = null
+        val view = webView
+        if (view != null && entryUrl.isNotBlank()) {
+            view.clearHistory()
+            view.loadUrl(entryUrl)
+        } else if (entryUrl.isNotBlank()) {
+            recreate()
+        }
+    }
+
+    private fun sendVirtualKey(keyCode: Int) {
+        val view = webView ?: return
+        val now = SystemClock.uptimeMillis()
+        view.requestFocus()
+        view.dispatchKeyEvent(KeyEvent(now, now, KeyEvent.ACTION_DOWN, keyCode, 0))
+        view.dispatchKeyEvent(KeyEvent(now, now + 30, KeyEvent.ACTION_UP, keyCode, 0))
+    }
+
+    // ---------- UI ----------
+
+    @OptIn(ExperimentalMaterial3Api::class)
+    @Composable
+    private fun RuntimeContent() {
+        val currentApp = appState
+        LaunchedEffect(customViewState) { applySystemBars() }
+        LaunchedEffect(effectiveFullscreen) { applySystemBars() }
+
+        BackHandler {
+            when {
+                customViewState != null -> hideCustomViewIfPresent()
+                menuOpen -> menuOpen = false
+                else -> when (settings.backBehavior) {
+                    BackBehavior.MENU -> menuOpen = true
+                    BackBehavior.EXIT -> finish()
+                    BackBehavior.HISTORY -> {
+                        val view = webView
+                        if (view != null && view.canGoBack()) view.goBack() else finish()
+                    }
+                }
+            }
+        }
+
+        Box(modifier = Modifier.fillMaxSize().background(Color.Black)) {
+            if (appMissing) {
+                MissingAppContent(
+                    onExit = { finish() },
+                    onRestart = { recreate() }
+                )
+                return@Box
+            }
+
+            if (currentApp != null && entryUrl.isNotBlank()) {
+                AndroidView(
+                    factory = { ctx ->
+                        val created = webView ?: createWebView(ctx).also { webView = it }
+                        created.apply {
+                            if (url.isNullOrBlank()) loadUrl(entryUrl)
+                        }
+                    },
+                    modifier = Modifier.fillMaxSize()
+                )
+            }
+
+            if (pageProgress in 1..99 && loadError == null && customViewState == null) {
+                LinearProgressIndicator(
+                    progress = { pageProgress / 100f },
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .windowInsetsPadding(WindowInsets.statusBars)
+                )
+            }
+
+            if (!settings.javaScriptEnabled && customViewState == null) {
+                Card(
+                    modifier = Modifier
+                        .align(Alignment.TopCenter)
+                        .windowInsetsPadding(WindowInsets.statusBars)
+                        .padding(top = 48.dp, start = 16.dp, end = 16.dp),
+                    shape = RoundedCornerShape(16.dp)
+                ) {
+                    Text(
+                        stringResource(R.string.javascript_disabled_notice),
+                        style = MaterialTheme.typography.bodySmall,
+                        modifier = Modifier.padding(12.dp)
+                    )
+                }
+            }
+
+            // HTML5 fullscreen (e.g. video) layer.
+            customViewState?.let { custom ->
+                AndroidView(
+                    factory = { ctx ->
+                        FrameLayout(ctx).apply {
+                            fullscreenContainer = this
+                            (custom.parent as? ViewGroup)?.removeView(custom)
+                            addView(custom, FrameLayout.LayoutParams(
+                                ViewGroup.LayoutParams.MATCH_PARENT,
+                                ViewGroup.LayoutParams.MATCH_PARENT
+                            ))
+                        }
+                    },
+                    update = { frame ->
+                        fullscreenContainer = frame
+                        if (custom.parent !== frame) {
+                            frame.removeAllViews()
+                            (custom.parent as? ViewGroup)?.removeView(custom)
+                            frame.addView(custom)
+                        }
+                    },
+                    modifier = Modifier.fillMaxSize()
+                )
+            }
+
+            // Unobtrusive overlay affordance — small, translucent, top-end.
+            if (customViewState == null && currentApp != null && !appMissing) {
+                IconButton(
+                    onClick = { menuOpen = true },
+                    modifier = Modifier
+                        .align(Alignment.TopEnd)
+                        .windowInsetsPadding(WindowInsets.statusBars)
+                        .padding(top = 12.dp, end = 12.dp)
+                        .size(40.dp)
+                        .clip(CircleShape)
+                        .background(MaterialTheme.colorScheme.surface.copy(alpha = 0.45f))
+                ) {
+                    Icon(
+                        Icons.Filled.MoreVert,
+                        contentDescription = stringResource(R.string.runtime_menu),
+                        tint = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.85f),
+                        modifier = Modifier.size(20.dp)
+                    )
+                }
+            }
+
+            if (settings.virtualControls && customViewState == null && currentApp != null && !appMissing) {
+                VirtualControlsBar(
+                    modifier = Modifier
+                        .align(Alignment.BottomCenter)
+                        .padding(bottom = 20.dp)
+                )
+            }
+
+            if (currentApp == null && !appMissing) {
+                Column(
+                    modifier = Modifier.fillMaxSize(),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.Center
+                ) {
+                    Text(
+                        stringResource(R.string.loading_app, "…"),
+                        color = Color.White,
+                        style = MaterialTheme.typography.titleMedium
+                    )
+                }
+            }
+        }
+
+        loadError?.let { error ->
+            AlertDialog(
+                onDismissRequest = { loadError = null },
+                title = { Text(stringResource(R.string.page_load_error_title)) },
+                text = { Text(stringResource(R.string.page_load_error_body, error)) },
+                confirmButton = {
+                    TextButton(onClick = { loadError = null; restartApp() }) {
+                        Text(stringResource(R.string.restart_app))
+                    }
+                },
+                dismissButton = {
+                    TextButton(onClick = { finish() }) {
+                        Text(stringResource(R.string.exit_to_kindfox))
+                    }
+                }
+            )
+        }
+
+        if (menuOpen && currentApp != null) {
+            val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+            ModalBottomSheet(onDismissRequest = { menuOpen = false }, sheetState = sheetState) {
+                RuntimeMenuSheet(
+                    app = currentApp,
+                    onResume = { menuOpen = false },
+                    onRestart = { menuOpen = false; restartApp() },
+                    onExit = { menuOpen = false; finish() }
+                )
+            }
+        }
+    }
+
+    @Composable
+    private fun MissingAppContent(onExit: () -> Unit, onRestart: () -> Unit) {
+        Column(
+            modifier = Modifier
+                .fillMaxSize()
+                .padding(24.dp),
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.Center
+        ) {
+            Text(
+                stringResource(R.string.runtime_not_found_title),
+                style = MaterialTheme.typography.headlineSmall,
+                color = Color.White,
+                fontWeight = FontWeight.SemiBold
+            )
+            Spacer(Modifier.height(12.dp))
+            Text(
+                stringResource(R.string.runtime_not_found_body),
+                style = MaterialTheme.typography.bodyMedium,
+                color = Color.White.copy(alpha = 0.85f)
+            )
+            Spacer(Modifier.height(20.dp))
+            Button(onClick = onExit) { Text(stringResource(R.string.exit_to_kindfox)) }
+            Spacer(Modifier.height(8.dp))
+            TextButton(onClick = onRestart) { Text(stringResource(R.string.restart_app)) }
+        }
+    }
+
+    @Composable
+    private fun RuntimeMenuSheet(
+        app: InstalledApp,
+        onResume: () -> Unit,
+        onRestart: () -> Unit,
+        onExit: () -> Unit
+    ) {
+        var showInfo by remember { mutableStateOf(false) }
+        Column(modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp)) {
+            Text(
+                stringResource(R.string.now_running) + ": " + app.name,
+                style = MaterialTheme.typography.titleMedium,
+                fontWeight = FontWeight.SemiBold
+            )
+            Spacer(Modifier.height(4.dp))
+            Text(
+                stringResource(R.string.entry_point) + ": " + app.entryRelative,
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+            Spacer(Modifier.height(12.dp))
+            SheetAction(icon = { Icon(Icons.Filled.PlayArrow, null) }, label = stringResource(R.string.resume), onClick = onResume)
+            SheetAction(icon = { Icon(Icons.Filled.Refresh, null) }, label = stringResource(R.string.restart_app), onClick = onRestart)
+            SheetAction(
+                icon = { Icon(Icons.Filled.Info, null) },
+                label = stringResource(R.string.runtime_info),
+                onClick = { showInfo = !showInfo }
+            )
+            if (showInfo) {
+                Column(modifier = Modifier.padding(horizontal = 8.dp, vertical = 6.dp)) {
+                    InfoRow(stringResource(R.string.app_name) + " / " + stringResource(R.string.engine_info), RuntimeInfo.engineLabel(this@RuntimeActivity))
+                    InfoRow(stringResource(R.string.webview_version), RuntimeInfo.webViewVersion(this@RuntimeActivity))
+                    InfoRow(stringResource(R.string.current_url), currentUrl.ifBlank { stringResource(R.string.unknown) })
+                    InfoRow(stringResource(R.string.effective_orientation), effectiveOrientationLabel.ifBlank { stringResource(R.string.unknown) })
+                    InfoRow(
+                        stringResource(R.string.fullscreen_effective),
+                        if (effectiveFullscreen) stringResource(R.string.yes) else stringResource(R.string.no)
+                    )
+                    InfoRow(
+                        stringResource(R.string.javascript_execution),
+                        if (settings.javaScriptEnabled) stringResource(R.string.on) else stringResource(R.string.off)
+                    )
+                }
+            }
+            SheetAction(
+                icon = { Icon(Icons.Filled.ExitToApp, null) },
+                label = stringResource(R.string.exit_to_kindfox),
+                onClick = onExit,
+                danger = true
+            )
+            Spacer(Modifier.height(24.dp))
+        }
+    }
+
+    @Composable
+    private fun SheetAction(icon: @Composable () -> Unit, label: String, onClick: () -> Unit, danger: Boolean = false) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .clip(RoundedCornerShape(12.dp))
+                .clickable { onClick() }
+                .padding(horizontal = 8.dp, vertical = 14.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            androidx.compose.foundation.layout.Box(
+                modifier = Modifier
+                    .size(44.dp)
+                    .clip(CircleShape)
+                    .background(
+                        if (danger) MaterialTheme.colorScheme.errorContainer
+                        else MaterialTheme.colorScheme.surfaceContainerHigh
+                    ),
+                contentAlignment = Alignment.Center
+            ) { icon() }
+            Spacer(Modifier.size(14.dp))
+            Text(
+                label,
+                style = MaterialTheme.typography.bodyLarge,
+                color = if (danger) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurface,
+                modifier = Modifier.weight(1f)
+            )
+        }
+    }
+
+    @Composable
+    private fun VirtualControlsBar(modifier: Modifier = Modifier) {
+        Row(
+            modifier = modifier
+                .fillMaxWidth()
+                .padding(horizontal = 12.dp),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.Bottom
+        ) {
+            // D-pad (sends DPAD key events, which HTML5 games commonly listen for)
+            Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                VirtualButton("▲") { sendVirtualKey(KeyEvent.KEYCODE_DPAD_UP) }
+                Row {
+                    VirtualButton("◀") { sendVirtualKey(KeyEvent.KEYCODE_DPAD_LEFT) }
+                    VirtualButton("●") { sendVirtualKey(KeyEvent.KEYCODE_ENTER) }
+                    VirtualButton("▶") { sendVirtualKey(KeyEvent.KEYCODE_DPAD_RIGHT) }
+                }
+                VirtualButton("▼") { sendVirtualKey(KeyEvent.KEYCODE_DPAD_DOWN) }
+            }
+            Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                Row {
+                    VirtualButton(stringResource(R.string.btn_b)) { sendVirtualKey(KeyEvent.KEYCODE_Z) }
+                    VirtualButton(stringResource(R.string.btn_a)) { sendVirtualKey(KeyEvent.KEYCODE_X) }
+                }
+                Spacer(Modifier.height(4.dp))
+                Text(
+                    stringResource(R.string.virtual_hint),
+                    style = MaterialTheme.typography.labelSmall,
+                    color = Color.White.copy(alpha = 0.8f)
+                )
+            }
+        }
+    }
+
+    @Composable
+    private fun VirtualButton(label: String, onPress: () -> Unit) {
+        Box(
+            modifier = Modifier
+                .size(52.dp)
+                .padding(4.dp)
+                .clip(CircleShape)
+                .background(MaterialTheme.colorScheme.surface.copy(alpha = 0.4f))
+                .pointerInput(label) {
+                    detectTapGestures(
+                        onPress = {
+                            onPress()
+                            tryAwaitRelease()
+                        }
+                    )
+                },
+            contentAlignment = Alignment.Center
+        ) {
+            Text(
+                label,
+                color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.9f),
+                style = MaterialTheme.typography.titleMedium
+            )
+        }
+    }
+
+    companion object {
+        const val EXTRA_APP_ID = "com.kindafox.app.EXTRA_APP_ID"
+    }
+}
