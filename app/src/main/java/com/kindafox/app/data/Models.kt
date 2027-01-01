@@ -80,12 +80,10 @@ class SettingsStore(context: Context) {
     fun load(): KindaSettings {
         val d = KindaSettings()
         fun bool(key: String, def: Boolean) = prefs.getBoolean(key, def)
-        fun <E : Enum<E>> enum(key: String, def: E, values: Array<E>): E =
-            try {
-                enumValueOf<E>(prefs.getString(key, def.name) ?: def.name)
-            } catch (_: IllegalArgumentException) {
-                def
-            }
+        fun <E : Enum<E>> enum(key: String, def: E, values: Array<E>): E {
+            val raw = prefs.getString(key, def.name) ?: def.name
+            return values.firstOrNull { it.name == raw } ?: def
+        }
         return KindaSettings(
             themeMode = enum("themeMode", d.themeMode, ThemeMode.values()),
             dynamicColor = bool("dynamicColor", d.dynamicColor),

@@ -333,11 +333,13 @@ private fun KindaFoxRoot() {
                             onAppInfo = { infoApp = it },
                             onAppDiagnostics = { diagnosticsApp = it },
                             onResetSettings = {
-                                store.resetToDefaults()
-                                settings = store.load()
-                                reloadApps()
-                                showMessage(context.getString(R.string.settings_reset))
-                                activity?.recreate()
+                                scope.launch {
+                                    store.resetToDefaults()
+                                    settings = store.load()
+                                    reloadApps()
+                                    showMessage(context.getString(R.string.settings_reset))
+                                    activity?.recreate()
+                                }
                             }
                         )
                         Destination.ABOUT -> AboutScreen(onBack = { destinationName = Destination.SETTINGS.name })

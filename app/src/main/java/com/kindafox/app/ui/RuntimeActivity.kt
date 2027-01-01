@@ -8,7 +8,6 @@ import android.net.Uri
 import android.os.Bundle
 import android.os.SystemClock
 import android.view.KeyEvent
-import android.view.LayerType
 import android.view.View
 import android.view.ViewGroup
 import android.view.WindowManager
@@ -311,10 +310,10 @@ class RuntimeActivity : ComponentActivity() {
                 ViewGroup.LayoutParams.MATCH_PARENT,
                 ViewGroup.LayoutParams.MATCH_PARENT
             )
-            if (settings.hardwareAcceleration == HardwareAcceleration.OFF) {
-                setLayerType(LayerType.SOFTWARE, null)
+            if (this@RuntimeActivity.settings.hardwareAcceleration == HardwareAcceleration.OFF) {
+                setLayerType(View.LAYER_TYPE_SOFTWARE, null)
             } else {
-                setLayerType(LayerType.HARDWARE, null)
+                setLayerType(View.LAYER_TYPE_HARDWARE, null)
             }
             settings.apply {
                 javaScriptEnabled = this@RuntimeActivity.settings.javaScriptEnabled

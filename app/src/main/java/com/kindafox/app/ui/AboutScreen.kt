@@ -62,6 +62,9 @@ fun AboutScreen(onBack: () -> Unit) {
     var textDialog by remember { mutableStateOf<Pair<String, String>?>(null) }
     var checking by remember { mutableStateOf(false) }
     var updateMessage by remember { mutableStateOf<String?>(null) }
+    val licensesLabel = stringResource(R.string.licenses)
+    val privacyLabel = stringResource(R.string.privacy_info)
+    val dependenciesLabel = stringResource(R.string.dependencies_info)
     var updateAvailable by remember { mutableStateOf(false) }
 
     fun openUrl(url: String) {
@@ -167,15 +170,15 @@ fun AboutScreen(onBack: () -> Unit) {
             Card(modifier = Modifier.fillMaxWidth()) {
                 Column {
                     AboutLinkRow(stringResource(R.string.licenses)) {
-                        textDialog = stringResource(R.string.licenses) to context.getString(R.string.licenses_body)
+                        textDialog = licensesLabel to context.getString(R.string.licenses_body)
                     }
                     HorizontalDivider(modifier = Modifier.padding(horizontal = 16.dp))
                     AboutLinkRow(stringResource(R.string.privacy_info)) {
-                        textDialog = stringResource(R.string.privacy_info) to context.getString(R.string.privacy_body)
+                        textDialog = privacyLabel to context.getString(R.string.privacy_body)
                     }
                     HorizontalDivider(modifier = Modifier.padding(horizontal = 16.dp))
                     AboutLinkRow(stringResource(R.string.dependencies_info)) {
-                        textDialog = stringResource(R.string.dependencies_info) to context.getString(R.string.dependencies_body)
+                        textDialog = dependenciesLabel to context.getString(R.string.dependencies_body)
                     }
                     HorizontalDivider(modifier = Modifier.padding(horizontal = 16.dp))
                     AboutLinkRow(stringResource(R.string.github_repo)) { openUrl(GITHUB_REPO_URL) }
