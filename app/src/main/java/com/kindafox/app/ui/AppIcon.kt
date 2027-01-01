@@ -20,6 +20,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import com.kindafox.app.data.InstalledApp
 import java.io.File
 
@@ -37,12 +38,14 @@ fun AppIcon(app: InstalledApp, modifier: Modifier = Modifier, size: Dp = 56.dp) 
     val bitmap = remember(iconFile?.absolutePath, iconFile?.lastModified()) {
         if (iconFile == null) null else decodeSampled(iconFile, 256)
     }
-    val shape = RoundedCornerShape(16.dp)
+    val shape = RoundedCornerShape(size * 0.26f)
+    val boxModifier = if (bitmap == null) {
+        modifier.size(size).clip(shape).background(MaterialTheme.colorScheme.surfaceVariant)
+    } else {
+        modifier.size(size).clip(shape)
+    }
     Box(
-        modifier = modifier
-            .size(size)
-            .clip(shape)
-            .background(MaterialTheme.colorScheme.primaryContainer),
+        modifier = boxModifier,
         contentAlignment = Alignment.Center
     ) {
         if (bitmap != null) {
@@ -56,9 +59,9 @@ fun AppIcon(app: InstalledApp, modifier: Modifier = Modifier, size: Dp = 56.dp) 
             val initial = app.name.trim().firstOrNull()?.uppercase() ?: "?"
             Text(
                 text = initial,
-                style = MaterialTheme.typography.headlineSmall,
-                fontWeight = FontWeight.Bold,
-                color = MaterialTheme.colorScheme.onPrimaryContainer
+                fontSize = (size.value * 0.44f).sp,
+                fontWeight = FontWeight.Medium,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
             )
         }
     }
