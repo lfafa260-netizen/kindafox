@@ -19,17 +19,20 @@ jobs:
         uses: actions/checkout@v4
 
       - name: Fetch app page and package zip
+        if: always()
         shell: bash
         run: |
           exec > >(tee -a inspector-findings.txt) 2>&1
-          set -uo pipefail
+          set +e
           UA="Mozilla/5.0 (X11; Linux x86_64) KindaFoxPackageInspector/1.0"
           for SLUG in "cut-the-rope" "2048~"; do
             echo "===== SLUG: $SLUG ====="
-            curl -sL -A "$UA" "https://ffapps.danielherr.software/app/$SLUG/" -o "/tmp/page-$SLUG.html" || echo "PAGE FETCH FAILED slug=$SLUG"
+            curl -sL -A "$UA" -w "\n[page HTTP:%{http_code} size:%{size_download}]\n" "https://ffapps.danielherr.software/app/$SLUG/" -o "/tmp/page-$SLUG.html"
+            echo "curl page rc=$?"
             echo "--- zip references on page:"
-            grep -oiE '[^"'"'"'()[:space:]<>]+\.zip' "/tmp/page-$SLUG.html" 2>/dev/null | sort -u | head -10 || true
-            ZIPREF=$(grep -oiE '[^"'"'"'()[:space:]<>]+\.zip' "/tmp/page-$SLUG.html" 2>/dev/null | head -1 || true)
+            grep -oiE '[^"'"'"'()[:space:]<>]+\.zip' "/tmp/page-$SLUG.html" 2>/dev/null | sort -u | head -10
+            ZIPREF=$(grep -oiE '[^"'"'"'()[:space:]<>]+\.zip' "/tmp/page-$SLUG.html" 2>/dev/null | head -1)
+            echo "ZIPREF=$ZIPREF"
             if [[ -n "${ZIPREF:-}" ]]; then
               case "$ZIPREF" in
                 http*) ZIPURL="$ZIPREF" ;;
@@ -37,21 +40,25 @@ jobs:
                 *) ZIPURL="https://ffapps.danielherr.software/app/$SLUG/$ZIPREF" ;;
               esac
               echo "ZIPURL=$ZIPURL"
-              curl -sL -A "$UA" "$ZIPURL" -o "/tmp/pkg-$SLUG.zip" && ls -l "/tmp/pkg-$SLUG.zip" && file "/tmp/pkg-$SLUG.zip"
+              curl -sL -A "$UA" -w "\n[zip HTTP:%{http_code} size:%{size_download}]\n" "$ZIPURL" -o "/tmp/pkg-$SLUG.zip"
+              echo "curl zip rc=$?"
+              ls -l "/tmp/pkg-$SLUG.zip"; file "/tmp/pkg-$SLUG.zip"
             fi
           done
+          echo "FETCH STEP DONE"
 
       - name: Zip structure and manifest
+        if: always()
         shell: bash
         run: |
           exec > >(tee -a inspector-findings.txt) 2>&1
-          set -uo pipefail
+          set +e
           for Z in /tmp/pkg-*.zip; do
-            [[ -f "$Z" ]] || continue
+            [[ -f "$Z" ]] || { echo "no zip files downloaded (glob: $Z)"; continue; }
             echo "===== $Z ====="
-            unzip -l "$Z" 2>&1 | head -50
+            unzip -l "$Z" 2>&1 | head -40
             echo "--- python deep dive:"
-            python3 - "$Z" <<'PY'
+            python3 - "$Z" <<'PY' || echo "PYTHON FAILED rc=$?"
           import sys, zipfile, json, struct
           z = zipfile.ZipFile(sys.argv[1])
           infos = z.infolist()
@@ -65,8 +72,8 @@ jobs:
           print("manifest.webapp index:", names.index("manifest.webapp") if "manifest.webapp" in names else -1)
           print("duplicate names:", len(names) - len(set(names)))
           print("names with backslash:", sum(1 for n in names if "\\" in n))
-          print("first 20 entries:")
-          for i in infos[:20]:
+          print("first 15 entries:")
+          for i in infos[:15]:
               print(f"  method={i.compress_type} flags={i.flag_bits:#x} csize={i.compress_size} size={i.file_size} name={i.filename!r}")
           try:
               m = json.loads(z.read("manifest.webapp").decode("utf-8", "replace"))
@@ -81,14 +88,16 @@ jobs:
               sig, ver, flags, method = struct.unpack("<IHHH", head[:8])
               print(f"first local header: sig={sig:#x} flags={flags:#x} method={method}")
           PY
-            echo "--- end"
+            echo "--- end $Z"
           done
+          echo "STRUCTURE STEP DONE"
 
       - name: Java ZipInputStream extraction test (Android-like)
+        if: always()
         shell: bash
         run: |
           exec > >(tee -a inspector-findings.txt) 2>&1
-          set -uo pipefail
+          set +e
           cat > /tmp/TestZip.java <<'JAVA'
           import java.io.*;
           import java.util.zip.*;
@@ -116,20 +125,21 @@ jobs:
             }
           }
           JAVA
-          javac -d /tmp /tmp/TestZip.java
+          javac -d /tmp /tmp/TestZip.java || echo "JAVAC FAILED"
           for Z in /tmp/pkg-*.zip; do [[ -f "$Z" ]] || continue; echo "===== $Z ====="; java -cp /tmp TestZip "$Z"; done
+          echo "JAVA STEP DONE"
 
       - name: Commit findings back to branch
+        if: always()
         shell: bash
         run: |
-          set -uo pipefail
+          set +e
+          ls -l inspector-findings.txt || echo "no findings file"
           if [[ -s inspector-findings.txt ]]; then
             git config user.name "github-actions[bot]"
             git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
             git add inspector-findings.txt
             git commit -m "CI inspector findings for real ffapps packages [skip ci]" || echo "nothing to commit"
-            git push origin "HEAD:${GITHUB_REF_NAME}"
+            git push origin "HEAD:${GITHUB_REF_NAME}" || echo "PUSH FAILED"
             echo "findings pushed"
-          else
-            echo "no findings file"
           fi
