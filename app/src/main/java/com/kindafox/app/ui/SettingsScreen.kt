@@ -49,6 +49,7 @@ import com.kindafox.app.data.AudioPlayback
 import com.kindafox.app.data.BackBehavior
 import com.kindafox.app.data.DefaultLaunch
 import com.kindafox.app.data.FullscreenBehavior
+import com.kindafox.app.data.DisplayFx
 import com.kindafox.app.data.HardwareAcceleration
 import com.kindafox.app.data.InstalledApp
 import com.kindafox.app.data.KindaSettings
@@ -271,6 +272,34 @@ fun SettingsScreen(
                     ),
                     selected = settings.viewportScaling.name,
                     onSelect = { onSettingsChange(settings.copy(viewportScaling = ViewportScaling.valueOf(it))) }
+                )
+                RowDivider()
+                ChoiceSettingRow(
+                    title = stringResource(R.string.display_fx),
+                    currentLabel = displayFxLabel(settings.displayFx),
+                    options = listOf(
+                        DisplayFx.OFF.name to stringResource(R.string.fx_off),
+                        DisplayFx.CRT.name to stringResource(R.string.fx_crt),
+                        DisplayFx.PIXEL_SHARP.name to stringResource(R.string.fx_pixel_sharp),
+                        DisplayFx.VIVID.name to stringResource(R.string.fx_vivid),
+                        DisplayFx.GAMEBOY.name to stringResource(R.string.fx_gameboy)
+                    ),
+                    selected = settings.displayFx.name,
+                    onSelect = { onSettingsChange(settings.copy(displayFx = DisplayFx.valueOf(it))) }
+                )
+                RowDivider()
+                SwitchSettingRow(
+                    title = stringResource(R.string.stretch_canvas),
+                    description = stringResource(R.string.stretch_canvas_desc),
+                    checked = settings.stretchCanvas,
+                    onChecked = { onSettingsChange(settings.copy(stretchCanvas = it)) }
+                )
+                RowDivider()
+                SwitchSettingRow(
+                    title = stringResource(R.string.show_fps),
+                    description = stringResource(R.string.show_fps_desc),
+                    checked = settings.showFps,
+                    onChecked = { onSettingsChange(settings.copy(showFps = it)) }
                 )
                 RowDivider()
                 ChoiceSettingRow(
@@ -934,6 +963,15 @@ private fun orientationLabel(mode: OrientationChoice): String = when (mode) {
     OrientationChoice.PORTRAIT -> stringResource(R.string.orientation_portrait)
     OrientationChoice.LANDSCAPE -> stringResource(R.string.orientation_landscape)
     OrientationChoice.SENSOR -> stringResource(R.string.orientation_sensor)
+}
+
+@Composable
+private fun displayFxLabel(fx: DisplayFx): String = when (fx) {
+    DisplayFx.OFF -> stringResource(R.string.fx_off)
+    DisplayFx.CRT -> stringResource(R.string.fx_crt)
+    DisplayFx.PIXEL_SHARP -> stringResource(R.string.fx_pixel_sharp)
+    DisplayFx.VIVID -> stringResource(R.string.fx_vivid)
+    DisplayFx.GAMEBOY -> stringResource(R.string.fx_gameboy)
 }
 
 @Composable
