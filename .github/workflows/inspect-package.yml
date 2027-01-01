@@ -12,11 +12,16 @@ jobs:
     name: Inspect package structure
     runs-on: ubuntu-latest
     timeout-minutes: 10
+    permissions:
+      contents: write
     steps:
+      - name: Check out source
+        uses: actions/checkout@v4
+
       - name: Fetch app page and package zip
         shell: bash
         run: |
-          exec > >(tee -a "$GITHUB_STEP_SUMMARY") 2>&1
+          exec > >(tee -a inspector-findings.txt) 2>&1
           set -uo pipefail
           UA="Mozilla/5.0 (X11; Linux x86_64) KindaFoxPackageInspector/1.0"
           for SLUG in "cut-the-rope" "2048~"; do
@@ -39,15 +44,15 @@ jobs:
       - name: Zip structure and manifest
         shell: bash
         run: |
-          exec > >(tee -a "$GITHUB_STEP_SUMMARY") 2>&1
+          exec > >(tee -a inspector-findings.txt) 2>&1
           set -uo pipefail
           for Z in /tmp/pkg-*.zip; do
             [[ -f "$Z" ]] || continue
             echo "===== $Z ====="
             unzip -l "$Z" 2>&1 | head -50
-            echo "--- entry methods (python central directory):"
+            echo "--- python deep dive:"
             python3 - "$Z" <<'PY'
-          import sys, zipfile
+          import sys, zipfile, json, struct
           z = zipfile.ZipFile(sys.argv[1])
           infos = z.infolist()
           print(f"total entries: {len(infos)}")
@@ -55,20 +60,34 @@ jobs:
           for i in infos:
               seen[i.compress_type] = seen.get(i.compress_type, 0) + 1
           print("compress_type counts (0=stored,8=deflate,9=deflate64,12=bzip2,14=lzma):", seen)
-          flags = set(i.flag_bits for i in infos)
-          print("flag_bits values:", flags)
+          print("flag_bits values:", sorted(set(i.flag_bits for i in infos)))
+          names = [i.filename for i in infos]
+          print("manifest.webapp index:", names.index("manifest.webapp") if "manifest.webapp" in names else -1)
+          print("duplicate names:", len(names) - len(set(names)))
+          print("names with backslash:", sum(1 for n in names if "\\" in n))
+          print("first 20 entries:")
           for i in infos[:20]:
-              print(f"  {i.compress_type} flags={i.flag_bits:#x} csize={i.compress_size} size={i.file_size} name={i.filename!r}")
+              print(f"  method={i.compress_type} flags={i.flag_bits:#x} csize={i.compress_size} size={i.file_size} name={i.filename!r}")
+          try:
+              m = json.loads(z.read("manifest.webapp").decode("utf-8", "replace"))
+              print("manifest keys:", sorted(m.keys()))
+              print("manifest name:", m.get("name"), "| launch_path:", m.get("launch_path"), "| type:", m.get("type"))
+              print("manifest icons:", m.get("icons"))
+              print("manifest orientation:", m.get("orientation"))
+          except Exception as e:
+              print("manifest parse error:", e)
+          with open(sys.argv[1], "rb") as f:
+              head = f.read(30)
+              sig, ver, flags, method = struct.unpack("<IHHH", head[:8])
+              print(f"first local header: sig={sig:#x} flags={flags:#x} method={method}")
           PY
-            echo "--- manifest.webapp (first 2500 chars):"
-            unzip -p "$Z" manifest.webapp 2>&1 | head -c 2500; echo
-            echo "--- end manifest"
+            echo "--- end"
           done
 
       - name: Java ZipInputStream extraction test (Android-like)
         shell: bash
         run: |
-          exec > >(tee -a "$GITHUB_STEP_SUMMARY") 2>&1
+          exec > >(tee -a inspector-findings.txt) 2>&1
           set -uo pipefail
           cat > /tmp/TestZip.java <<'JAVA'
           import java.io.*;
@@ -81,7 +100,7 @@ jobs:
                 while ((e = z.getNextEntry()) != null) {
                   long c = 0; int r;
                   while ((r = z.read(buf)) != -1) c += r;
-                  if (n < 20) System.out.println("ZIS: name=" + e.getName() + " method=" + e.getMethod() + " declaredSize=" + e.getSize() + " read=" + c);
+                  if (n < 15) System.out.println("ZIS: name=" + e.getName() + " method=" + e.getMethod() + " declaredSize=" + e.getSize() + " read=" + c);
                   n++; total += c;
                   z.closeEntry();
                 }
@@ -99,3 +118,18 @@ jobs:
           JAVA
           javac -d /tmp /tmp/TestZip.java
           for Z in /tmp/pkg-*.zip; do [[ -f "$Z" ]] || continue; echo "===== $Z ====="; java -cp /tmp TestZip "$Z"; done
+
+      - name: Commit findings back to branch
+        shell: bash
+        run: |
+          set -uo pipefail
+          if [[ -s inspector-findings.txt ]]; then
+            git config user.name "github-actions[bot]"
+            git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+            git add inspector-findings.txt
+            git commit -m "CI inspector findings for real ffapps packages [skip ci]" || echo "nothing to commit"
+            git push origin "HEAD:${GITHUB_REF_NAME}"
+            echo "findings pushed"
+          else
+            echo "no findings file"
+          fi
