@@ -5,14 +5,19 @@ name: Android CI/CD
 #
 #   * workflow_dispatch        -> manual build (both ABIs, artifacts only)
 #   * push to main             -> CI build + tests (artifacts only)
-#   * push of a semver tag     -> signed build + GitHub Release with both APKs
+#   * push of a semver tag     -> build + GitHub Release with both APKs
+#                                 (production-signed when signing secrets are
+#                                  configured; otherwise a clearly labelled
+#                                  debug-signed PRE-release — see below)
 #                                 e.g. a tag named v1.0.0 publishes
 #                                 KindaFox-v1.0.0-arm32.apk and
 #                                 KindaFox-v1.0.0-arm64.apk
 #
 # Release signing uses GitHub secrets (never committed):
 #   KEYSTORE_BASE64, KEYSTORE_PASSWORD, KEY_ALIAS, KEY_PASSWORD
-# Tag builds fail with a clear error when those secrets are missing.
+# When those secrets are missing, tag builds publish a clearly labelled
+# debug-signed pre-release (installable test APKs, NOT production-signed)
+# instead of silently claiming a production release.
 
 on:
   workflow_dispatch:
@@ -38,6 +43,8 @@ jobs:
     name: Build ARM APKs
     runs-on: ubuntu-latest
     timeout-minutes: 45
+    outputs:
+      signing_mode: ${{ steps.signing.outputs.mode }}
     steps:
       - name: Check out source
         uses: actions/checkout@v4
@@ -70,19 +77,6 @@ jobs:
             echo "- Ref: \`$GITHUB_REF\`"
           } >> "$GITHUB_STEP_SUMMARY"
 
-      - name: Require signing secrets for tag releases
-        if: startsWith(github.ref, 'refs/tags/v')
-        env:
-          KEYSTORE_BASE64: ${{ secrets.KEYSTORE_BASE64 }}
-        shell: bash
-        run: |
-          set -euo pipefail
-          if [[ -z "${KEYSTORE_BASE64:-}" ]]; then
-            echo "::error title=Release signing not configured::Tag builds must be signed. Add the KEYSTORE_BASE64, KEYSTORE_PASSWORD, KEY_ALIAS and KEY_PASSWORD repository secrets (see README) before tagging a release. No release will be published unsigned."
-            exit 1
-          fi
-          echo "Release signing secrets are present."
-
       - name: Set up JDK 17
         uses: actions/setup-java@v4
         with:
@@ -95,26 +89,51 @@ jobs:
         with:
           packages: "platform-tools platforms;android-35 build-tools;35.0.0"
 
-      - name: Decode release keystore (if configured)
+      - name: Prepare release signing
+        id: signing
         env:
           KEYSTORE_BASE64: ${{ secrets.KEYSTORE_BASE64 }}
+          KEYSTORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
+          KEY_ALIAS: ${{ secrets.KEY_ALIAS }}
+          KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
         shell: bash
         run: |
           set -euo pipefail
           if [[ -n "${KEYSTORE_BASE64:-}" ]]; then
             KEYSTORE_PATH="$RUNNER_TEMP/kindafox-release.p12"
             printf '%s' "$KEYSTORE_BASE64" | base64 --decode > "$KEYSTORE_PATH"
-            echo "KEYSTORE_PATH=$KEYSTORE_PATH" >> "$GITHUB_ENV"
-            echo "::notice::Release keystore decoded; release APKs will be signed."
             {
-              echo "- Signing: **configured (GitHub secrets)**"
-            } >> "$GITHUB_STEP_SUMMARY"
+              echo "KEYSTORE_PATH=$KEYSTORE_PATH"
+              echo "KEYSTORE_PASSWORD=${KEYSTORE_PASSWORD:-}"
+              echo "KEY_ALIAS=${KEY_ALIAS:-}"
+              echo "KEY_PASSWORD=${KEY_PASSWORD:-}"
+            } >> "$GITHUB_ENV"
+            echo "mode=configured" >> "$GITHUB_OUTPUT"
+            echo "::notice::Release keystore decoded; release APKs will be production-signed."
+            echo "- Signing: **configured (GitHub secrets)**" >> "$GITHUB_STEP_SUMMARY"
+          elif [[ "$GITHUB_REF" == refs/tags/v* ]]; then
+            DEBUG_KS="$HOME/.android/debug.keystore"
+            mkdir -p "$(dirname "$DEBUG_KS")"
+            if [[ ! -f "$DEBUG_KS" ]]; then
+              keytool -genkeypair -keystore "$DEBUG_KS" -alias androiddebugkey \
+                -keyalg RSA -keysize 2048 -validity 10000 \
+                -storepass android -keypass android \
+                -dname "CN=Android Debug,O=Android,C=US" >/dev/null 2>&1
+            fi
+            {
+              echo "KEYSTORE_PATH=$DEBUG_KS"
+              echo "KEYSTORE_PASSWORD=android"
+              echo "KEY_ALIAS=androiddebugkey"
+              echo "KEY_PASSWORD=android"
+            } >> "$GITHUB_ENV"
+            echo "mode=debug" >> "$GITHUB_OUTPUT"
+            echo "::warning title=Debug-signed pre-release::No production signing secrets (KEYSTORE_BASE64 etc.) are configured, so this tag build will be signed with a disposable debug key and published as a clearly labelled PRE-release. It is NOT production-signed; configure the secrets and tag a new version for a production release."
+            echo "- Signing: **debug bootstrap (pre-release only — no production secrets configured)**" >> "$GITHUB_STEP_SUMMARY"
           else
             echo "KEYSTORE_PATH=" >> "$GITHUB_ENV"
+            echo "mode=unsigned" >> "$GITHUB_OUTPUT"
             echo "::warning title=Unsigned build::No KEYSTORE_BASE64 secret configured. This build is unsigned and must not be published as a production release."
-            {
-              echo "- Signing: **none (unsigned CI artifact only)**"
-            } >> "$GITHUB_STEP_SUMMARY"
+            echo "- Signing: **none (unsigned CI artifact only)**" >> "$GITHUB_STEP_SUMMARY"
           fi
 
       - name: Validate Gradle wrapper
@@ -141,10 +160,6 @@ jobs:
           tail -n 30 "$RUNNER_TEMP/gradle-test.log"
 
       - name: Build ARM 32-bit and ARM 64-bit release APKs
-        env:
-          KEYSTORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
-          KEY_ALIAS: ${{ secrets.KEY_ALIAS }}
-          KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
         shell: bash
         run: |
           set -euo pipefail
@@ -285,7 +300,7 @@ jobs:
 
       - name: Write release notes
         env:
-          KEYSTORE_BASE64: ${{ secrets.KEYSTORE_BASE64 }}
+          SIGNING_MODE: ${{ needs.build.outputs.signing_mode }}
         shell: bash
         run: |
           set -euo pipefail
@@ -300,12 +315,14 @@ jobs:
             echo "- **KindaFox-v${VERSION_NAME}-arm32.apk** — for 32-bit ARM devices (\`armeabi-v7a\`)"
             echo "- **KindaFox-v${VERSION_NAME}-arm64.apk** — for 64-bit ARM devices (\`arm64-v8a\`)"
             echo ""
-            echo "Install the APK that matches your device architecture. Both APKs share the same package id (\`com.kindafox.app\`) and can be updated in place."
+            echo "Install the APK that matches your device architecture. Both APKs share the same package id (\`com.kindafox.app\`)."
             echo ""
-            if [[ -n "${KEYSTORE_BASE64:-}" ]]; then
-              echo "These release APKs are signed with the project release key."
+            if [[ "${SIGNING_MODE:-}" == "configured" ]]; then
+              echo "These release APKs are signed with the project production release key and can be updated in place by future signed releases."
+            elif [[ "${SIGNING_MODE:-}" == "debug" ]]; then
+              echo "**Pre-release — debug-signed:** no production signing secrets (\`KEYSTORE_BASE64\` etc.) are configured in this repository, so these APKs were signed with a disposable debug key to produce installable test builds. They are **not** signed with the production release key, and future production-signed builds will not install as updates over this build (uninstall it first). Configure the signing secrets described in the README and tag a new version for a production release."
             else
-              echo "**Warning:** these APKs are unsigned."
+              echo "**Warning:** these APKs are unsigned and cannot be installed until signed."
             fi
             echo ""
             echo "Built entirely by GitHub Actions from tag \`${GITHUB_REF_NAME}\`."
@@ -315,6 +332,7 @@ jobs:
       - name: Publish GitHub Release
         env:
           GH_TOKEN: ${{ github.token }}
+          SIGNING_MODE: ${{ needs.build.outputs.signing_mode }}
         shell: bash
         run: |
           set -euo pipefail
@@ -326,9 +344,11 @@ jobs:
             echo "Release $TAG already exists; uploading assets (clobbering)."
             gh release upload "$TAG" "$ARM32_APK" "$ARM64_APK" --repo "$GITHUB_REPOSITORY" --clobber
           else
-            gh release create "$TAG" "$ARM32_APK" "$ARM64_APK" \
-              --repo "$GITHUB_REPOSITORY" \
-              --title "KindaFox v${VERSION_NAME}" \
-              --notes-file release-notes.md
+            CREATE_ARGS=(--repo "$GITHUB_REPOSITORY" --title "KindaFox v${VERSION_NAME}" --notes-file release-notes.md)
+            if [[ "${SIGNING_MODE:-}" != "configured" ]]; then
+              CREATE_ARGS+=(--prerelease)
+              echo "No production signing secrets configured; publishing as a labelled pre-release."
+            fi
+            gh release create "$TAG" "$ARM32_APK" "$ARM64_APK" "${CREATE_ARGS[@]}" 
           fi
           echo "Published release $TAG"

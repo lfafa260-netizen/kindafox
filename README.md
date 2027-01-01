@@ -58,7 +58,11 @@ The workflow in [`.github/workflows/build.yml`](.github/workflows/build.yml):
 ### Release signing secrets
 
 Tag releases are signed with the project keystore, supplied to CI as GitHub
-Actions secrets. Nothing credential-related is committed to this repository:
+Actions secrets. Nothing credential-related is committed to this repository.
+If those secrets are not configured, a tag build instead publishes a clearly
+labelled **pre-release signed with a disposable debug key** (installable test
+APKs, but *not* production-signed — future production builds won't install as
+updates over it):
 
 | Secret              | Meaning                          |
 |---------------------|----------------------------------|
@@ -67,9 +71,10 @@ Actions secrets. Nothing credential-related is committed to this repository:
 | `KEY_ALIAS`         | Signing key alias                |
 | `KEY_PASSWORD`      | Key password                     |
 
-Without those secrets, a tag build fails with a clear error instead of silently
-publishing an unsigned “release”. Non-tag CI builds still run and are clearly
-marked as unsigned artifacts.
+While the secrets are absent the workflow says so loudly in the run log,
+the job summary and the release notes, and marks the GitHub Release as a
+pre-release. Non-tag CI builds run unsigned and are clearly marked as
+unsigned artifacts.
 
 Generate the base64 value locally with
 `base64 -w0 kindafox-release.p12` and add it under
